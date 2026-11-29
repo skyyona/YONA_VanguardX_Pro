@@ -99,178 +99,212 @@ class _Col2Mixin:
             self._refresh_macro()
 
     # ─── MTF StochRSI 패널 갱신 ─────────────────────────────
+    _MTF_TF_ROWS = (
+        (" 1M", "tf1"),
+        (" 3M", "tf3"), (" 5M", "tf5"), ("15M", "tf15"),
+        (" 1H", "tf1h"), (" 4H", "tf4h"), (" 1D", "tf1d"),
+    )
+
     def _refresh_mtf(self) -> None:
+        """MTF 탭 갱신 — 행은 처음 1번만 만들고 이후에는 글자·색·막대만 바꾼다 (2026-11-28).
+        기존: 갱신마다 위젯 85~115개 삭제·재생성 → 1회 약 0.14초 화면 멈춤(실앱), MTF 탭을 보는 동안 분마다 약 2번."""
         if getattr(self, "_app_state", "IDLE") != "ANALYSIS":
             return   # 분석 중(종목 선택)일 때만 — 대기·Clear 후 탭 전환·Sort by 변경·늦은 예약이 옛 종목을 그리던 문제 (2026-11-28)
-        for w in self._mtf_f.winfo_children():
-            w.destroy()
         sym = self._sel_var.get()
-        if not sym:
-            return
-        self._build_mtf_panel(sym)
+        rows = getattr(self, "_mtf_rows", None)
+        if not sym or not rows or not rows[0]["box"].winfo_exists():
+            # 처음·분석 패널 초기화(_clear_analysis_panels가 프레임 내용 삭제) 뒤 — 새로 만듦
+            for w in self._mtf_f.winfo_children():
+                w.destroy()
+            self._mtf_rows = None
+            self._mtf_div_key = None
+            self._mtf_div_widgets = []
+            if not sym:
+                return
+            self._mtf_rows = self._build_mtf_rows()
+        self._update_mtf(sym)
 
-    def _build_mtf_panel(self, sym: str) -> None:
-        ind = get_ind(sym)
+    @staticmethod
+    def _mtf_signal(k: float, d: float) -> tuple[int, str, str]:
+        """K−D 차이·과매수/과매도로 점수·신호명·색 (방향 기준 K−D 2 = 엔진 MIN_SPREAD, 80·20 = 품질 등급 기준)."""
+        diff = k - d
+        if diff > 2:
+            if k > 80:  return +1, "과매수 진입 ⚠️",       ORANGE
+            if k < 20:  return +2, "과매도 골든크로스 !!",  POSITIVE
+            return           +1, "골든크로스",             "#8ad7b5"
+        if diff < -2:
+            if k > 80:  return -2, "과매수 데드크로스 !!", NEGATIVE
+            if k < 20:  return -1, "과매도 데드크로스",    NEGATIVE
+            return           -1, "데드크로스",             ORANGE
+        if diff >  0.5: return 0, "교차 수렴 중 ↓",        YELLOW
+        if diff < -0.5: return 0, "교차 수렴 중 ↑",        YELLOW
+        return               0, "교차 대기",               YELLOW
 
-        TF_ROWS = [
-            (" 1M", "tf1"),
-            (" 3M", "tf3"), (" 5M", "tf5"), ("15M", "tf15"),
-            (" 1H", "tf1h"), (" 4H", "tf4h"), (" 1D", "tf1d"),
-        ]
+    @staticmethod
+    def _mtf_time_text(elapsed: str | None) -> str:
+        """경과 표시 — 데이터 값('N시간 전', 엔진·백테스트 공용 형식)은 그대로 두고 화면에서만 24시간 이상을 'N일 전'으로."""
+        if not elapsed:
+            return "—"
+        if "시간 전" in elapsed:
+            try:
+                h = int(elapsed.split("시간")[0].strip())
+                if h >= 24:
+                    return f"{h // 24}일 전"
+            except ValueError:
+                pass
+        return elapsed
 
-        # ── 헬퍼: 신호 계산 ──────────────────────────────────
-        def _signal(k, d):
-            diff = k - d
-            if diff > 2:
-                if k > 80:  return +1, "과매수 진입 ⚠️",       ORANGE
-                if k < 20:  return +2, "과매도 골든크로스 !!",  POSITIVE
-                return           +1, "골든크로스",             "#8ad7b5"
-            if diff < -2:
-                if k > 80:  return -2, "과매수 데드크로스 !!", NEGATIVE
-                if k < 20:  return -1, "과매도 데드크로스",    NEGATIVE
-                return           -1, "데드크로스",             ORANGE
-            if diff >  0.5: return 0, "교차 수렴 중 ↓",        YELLOW
-            if diff < -0.5: return 0, "교차 수렴 중 ↑",        YELLOW
-            return               0, "교차 대기",               YELLOW
-
-        # ── 헬퍼: elapsed → 신선도 가중치 ────────────────────
-        def _weight(elapsed):
-            if not elapsed:                    return 0.3
-            if elapsed == "방금":              return 1.0
+    @staticmethod
+    def _mtf_time_col(elapsed: str | None, sig_col: str) -> str:
+        """경과 시간 글자 색 — 30분 이내 신호색, 3시간 이내 옅은 신호색, 그 외 회색."""
+        if elapsed:
+            if elapsed == "방금":          return sig_col
             if "분 전" in elapsed:
                 try:
-                    m = int(elapsed.split("분")[0].strip())
-                    return 1.0 if m <= 30 else 0.7
-                except: return 0.7
+                    if int(elapsed.split("분")[0].strip()) <= 30:
+                        return sig_col
+                except ValueError: pass
+                return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
             if "시간 전" in elapsed:
                 try:
-                    h = int(elapsed.split("시간")[0].strip())
-                    if h <= 2: return 0.7
-                    if h <= 6: return 0.4
-                    return 0.2
-                except: return 0.3
-            if "일 전" in elapsed:             return 0.15
-            return 0.5
-
-        # ── 헬퍼: 시간 표기 색상 ─────────────────────────────
-        def _time_col(elapsed, sig_col):
-            if elapsed:
-                if elapsed == "방금":          return sig_col
-                if "분 전" in elapsed:
-                    try:
-                        if int(elapsed.split("분")[0].strip()) <= 30:
-                            return sig_col
-                    except: pass
-                    return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
-                if "시간 전" in elapsed:
-                    try:
-                        if int(elapsed.split("시간")[0].strip()) <= 3:
-                            return "#8ad7b5" if sig_col in (POSITIVE,"#8ad7b5") else ORANGE
-                    except: pass
-                    return DIM_TEXT
+                    if int(elapsed.split("시간")[0].strip()) <= 3:
+                        return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
+                except ValueError: pass
                 return DIM_TEXT
             return DIM_TEXT
+        return DIM_TEXT
 
-        # ── TF 행 구축 ───────────────────────────────────────
+    def _build_mtf_rows(self) -> list[dict]:
+        """분봉 7행 위젯 생성 (값 없이) — 값은 _update_mtf가 채움."""
         rows_f = tk.Frame(self._mtf_f, bg=DARK_BG)
         rows_f.pack(fill="x", pady=(2, 0))
+        rows: list[dict] = []
+        for i, (tf_label, tf_key) in enumerate(self._MTF_TF_ROWS):
+            row_bg = DARK_ROW_ODD if i % 2 == 0 else DARK_ROW_EVN
+            box = tk.Frame(rows_f, bg=row_bg)
+            box.pack(fill="x")
 
-        w_scores, r_scores, fresh_count, div_tfs = [], [], 0, []
+            # ── 1행: TF 라벨 · 점수 · 방향 · K · D · 바 ──────
+            r1 = tk.Frame(box, bg=row_bg, pady=4)
+            r1.pack(fill="x")
+            tk.Label(r1, text=tf_label, bg=row_bg, fg=DARK_TEXT,
+                     font=("Consolas", 9, "bold"), width=4, anchor="e").pack(side="left", padx=(8, 3))
+            sc = tk.Label(r1, bg=row_bg, font=("Consolas", 9, "bold"), width=4)
+            sc.pack(side="left", padx=(0, 3))
+            dr = tk.Label(r1, bg=row_bg, font=("Segoe UI", 9, "bold"), width=2)
+            dr.pack(side="left")
+            kl = tk.Label(r1, bg=row_bg, font=("Consolas", 8), width=7)
+            kl.pack(side="left", padx=(3, 0))
+            dl = tk.Label(r1, bg=row_bg, fg=DIM_TEXT, font=("Consolas", 8), width=7)
+            dl.pack(side="left", padx=(1, 3))
+            bar = tk.Canvas(r1, bg="#1A1A1A", height=10, highlightthickness=0)
+            bar.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        for i, (tf_label, tf_key) in enumerate(TF_ROWS):
-            tf_d    = ind.get(tf_key, {})           # KeyError 방지
+            # ── 2행: 신호명 + 시간 [+ 다이버전스 태그] ──────────
+            r2 = tk.Frame(box, bg=row_bg, pady=2)
+            r2.pack(fill="x")
+            tl = tk.Label(r2, bg=row_bg, font=("Consolas", 8))
+            tl.pack(side="right", padx=(0, 8))
+            dv = tk.Label(r2, bg=row_bg, font=("Segoe UI", 7, "bold"))   # 다이버전스 있을 때만 배치
+            sg = tk.Label(r2, bg=row_bg, font=("Segoe UI", 8, "bold"), anchor="w")
+            sg.pack(side="left", padx=(42, 0))
+            tk.Frame(box, bg="#222222", height=1).pack(fill="x")
+
+            row = {"key": tf_key, "box": box, "sc": sc, "dir": dr, "k": kl, "d": dl, "bar": bar,
+                   "time": tl, "div": dv, "sig": sg, "kv": None, "fc": DIM_TEXT}
+            bar.bind("<Configure>", lambda e, r=row: self._draw_mtf_bar(r))
+            rows.append(row)
+        return rows
+
+    @staticmethod
+    def _draw_mtf_bar(row: dict) -> None:
+        """K 막대 — 과매도(20 미만)·과매수(80 초과) 구간 표시 + K 길이 (데이터 부족이면 막대 없음)."""
+        cv = row["bar"]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width() or 70
+        os_x, ob_x = int(w * 0.20), int(w * 0.80)
+        cv.create_rectangle(0, 1, os_x, 9, fill="#1C2A1C", outline="")
+        cv.create_rectangle(ob_x, 1, w, 9, fill="#2A1C1C", outline="")
+        cv.create_rectangle(os_x, 1, ob_x, 9, fill="#1E1E1E", outline="")
+        if row["kv"] is not None:
+            cv.create_rectangle(0, 1, int(w * row["kv"] / 100), 9, fill=row["fc"], outline="")
+        cv.create_line(os_x, 0, os_x, 10, fill="#3A5A3A", width=1)
+        cv.create_line(ob_x, 0, ob_x, 10, fill="#5A3A3A", width=1)
+
+    def _update_mtf(self, sym: str) -> None:
+        """분봉 7행 값 갱신 (위젯 재생성 없음) + 다이버전스 요약(바뀔 때만 다시 만듦)."""
+        ind = get_ind(sym)
+        div_tfs: list[tuple[str, str]] = []
+        for i, row in enumerate(self._mtf_rows):
+            tf_d = ind.get(row["key"], {})                 # KeyError 방지
+            if not tf_d.get("k_series"):
+                # 봉 부족(StochRSI 최소 36봉 미만 — 예: 상장 36일 미만 1일봉)·데이터 준비 전 — 계산 불가.
+                # 기존: K 50·D 50 '교차 대기'로 실제 값처럼 표시 (2026-11-28)
+                row["sc"].configure(text=" —", fg=DIM_TEXT)
+                row["dir"].configure(text="", fg=DIM_TEXT)
+                row["k"].configure(text="K:   —", fg=DIM_TEXT)
+                row["d"].configure(text="D:   —")
+                row["time"].configure(text="—", fg=DIM_TEXT)
+                row["div"].pack_forget()
+                row["sig"].configure(text="데이터 부족", fg=DIM_TEXT)
+                row["kv"] = None
+                self._draw_mtf_bar(row)
+                continue
             k       = tf_d.get("k", 50.0)
             dv      = tf_d.get("d", 50.0)
             col     = tf_d.get("col", DIM_TEXT)
             elapsed = tf_d.get("elapsed")
             div     = tf_d.get("div")
+            score, sig_text, sig_col = self._mtf_signal(k, dv)
+            row["sc"].configure(text=f"[{score:+d}]" if score != 0 else "[ 0]",
+                                fg=POSITIVE if score > 0 else (NEGATIVE if score < 0 else YELLOW))
+            row["dir"].configure(text=tf_d.get("dir", "↔"), fg=col)
+            row["k"].configure(text=f"K:{k:5.1f}", fg=col)
+            row["d"].configure(text=f"D:{dv:5.1f}")
+            row["time"].configure(text=self._mtf_time_text(elapsed), fg=self._mtf_time_col(elapsed, sig_col))
+            if div in ("bull", "bear"):
+                div_tfs.append((self._MTF_TF_ROWS[i][0].strip(), div))
+                row["div"].configure(text="⚡ 상승 다이버전스" if div == "bull" else "⚠️ 하락 다이버전스",
+                                     fg=POSITIVE if div == "bull" else ORANGE)
+                row["div"].pack(side="right", padx=(0, 6), after=row["time"])
+            else:
+                row["div"].pack_forget()
+            row["sig"].configure(text=sig_text, fg=sig_col)
+            row["kv"], row["fc"] = k, col
+            self._draw_mtf_bar(row)
 
-            score, sig_text, sig_col = _signal(k, dv)
-            w_scores.append(score * _weight(elapsed))
-            r_scores.append(score)
-            if elapsed and ("분 전" in elapsed or elapsed == "방금"):
-                fresh_count += 1
-            if div:
-                div_tfs.append((tf_label.strip(), div))
-
-            time_text = elapsed or "—"
-            t_col     = _time_col(elapsed, sig_col)
-            row_bg    = DARK_ROW_ODD if i % 2 == 0 else DARK_ROW_EVN
-
-            # ── TF 컨테이너 ──────────────────────────────────
-            tf_box = tk.Frame(rows_f, bg=row_bg)
-            tf_box.pack(fill="x")
-
-            # ── 1행: TF 라벨 · 점수 · 방향 · K · D · 바 ──────
-            r1 = tk.Frame(tf_box, bg=row_bg, pady=4)
-            r1.pack(fill="x")
-
-            tk.Label(r1, text=tf_label, bg=row_bg, fg=DARK_TEXT,
-                     font=("Consolas", 9, "bold"), width=4, anchor="e").pack(side="left", padx=(8, 3))
-            sc_txt = f"[{score:+d}]" if score != 0 else "[ 0]"
-            sc_col = POSITIVE if score > 0 else (NEGATIVE if score < 0 else YELLOW)
-            tk.Label(r1, text=sc_txt, bg=row_bg, fg=sc_col,
-                     font=("Consolas", 9, "bold"), width=4).pack(side="left", padx=(0, 3))
-            tk.Label(r1, text=tf_d.get("dir", "↔"), bg=row_bg, fg=col,
-                     font=("Segoe UI", 9, "bold"), width=2).pack(side="left")
-            tk.Label(r1, text=f"K:{k:5.1f}", bg=row_bg, fg=col,
-                     font=("Consolas", 8), width=7).pack(side="left", padx=(3, 0))
-            tk.Label(r1, text=f"D:{dv:5.1f}", bg=row_bg, fg=DIM_TEXT,
-                     font=("Consolas", 8), width=7).pack(side="left", padx=(1, 3))
-
-            bar_cv = tk.Canvas(r1, bg="#1A1A1A", height=10, highlightthickness=0)
-            bar_cv.pack(side="left", fill="x", expand=True, padx=(0, 6))
-            def _draw(e=None, cv=bar_cv, kv=k, fc=col):
-                cv.delete("all")
-                w = cv.winfo_width() or 70
-                os_x, ob_x = int(w * 0.20), int(w * 0.80)
-                cv.create_rectangle(0, 1, os_x, 9, fill="#1C2A1C", outline="")
-                cv.create_rectangle(ob_x, 1, w, 9, fill="#2A1C1C", outline="")
-                cv.create_rectangle(os_x, 1, ob_x, 9, fill="#1E1E1E", outline="")
-                cv.create_rectangle(0, 1, int(w * kv / 100), 9, fill=fc, outline="")
-                cv.create_line(os_x, 0, os_x, 10, fill="#3A5A3A", width=1)
-                cv.create_line(ob_x, 0, ob_x, 10, fill="#5A3A3A", width=1)
-            bar_cv.bind("<Configure>", _draw)
-            bar_cv.after(20, _draw)
-
-            # ── 2행: 신호명 + 시간 [+ 다이버전스 태그] ──────────
-            r2 = tk.Frame(tf_box, bg=row_bg, pady=2)
-            r2.pack(fill="x")
-
-            tk.Label(r2, text=time_text, bg=row_bg, fg=t_col,
-                     font=("Consolas", 8)).pack(side="right", padx=(0, 8))
-            if div == "bull":
-                tk.Label(r2, text="⚡ 상승 다이버전스", bg=row_bg, fg=POSITIVE,
-                         font=("Segoe UI", 7, "bold")).pack(side="right", padx=(0, 6))
-            elif div == "bear":
-                tk.Label(r2, text="⚠️ 하락 다이버전스", bg=row_bg, fg=ORANGE,
-                         font=("Segoe UI", 7, "bold")).pack(side="right", padx=(0, 6))
-            tk.Label(r2, text=sig_text, bg=row_bg, fg=sig_col,
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(
-                         side="left", padx=(42, 0))
-
-            tk.Frame(tf_box, bg="#222222", height=1).pack(fill="x")
-
-        # ── 다이버전스 요약 (감지된 경우만) ─────────────────────
-        if div_tfs:
-            tk.Frame(self._mtf_f, bg="#2A2A2A", height=1).pack(fill="x", pady=(3, 0))
-            div_f = tk.Frame(self._mtf_f, bg=DARK_PANEL, pady=4)
-            div_f.pack(fill="x")
-            for tf_lbl, dtype in div_tfs:
-                dr = tk.Frame(div_f, bg=DARK_PANEL)
-                dr.pack(fill="x", padx=10, pady=1)
-                if dtype == "bull":
-                    tk.Label(dr, text="⚡ 상승 다이버전스", bg=DARK_PANEL, fg=POSITIVE,
-                             font=("Segoe UI", 8, "bold")).pack(side="left")
-                    tk.Label(dr, text=f"  [{tf_lbl}]  가격↓ + StochRSI↑ → 반등 가능",
-                             bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Segoe UI", 7)).pack(side="left")
-                else:
-                    tk.Label(dr, text="⚠️ 하락 다이버전스", bg=DARK_PANEL, fg=ORANGE,
-                             font=("Segoe UI", 8, "bold")).pack(side="left")
-                    tk.Label(dr, text=f"  [{tf_lbl}]  가격↑ + StochRSI↓ → 고점 경고",
-                             bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Segoe UI", 7)).pack(side="left")
+        # ── 다이버전스 요약 (감지된 경우만, 내용이 바뀔 때만 다시 만듦) ─────
+        key = tuple(div_tfs)
+        if key == self._mtf_div_key:
+            return
+        self._mtf_div_key = key
+        for w in self._mtf_div_widgets:
+            w.destroy()
+        self._mtf_div_widgets = []
+        if not div_tfs:
+            return
+        sep = tk.Frame(self._mtf_f, bg="#2A2A2A", height=1)
+        sep.pack(fill="x", pady=(3, 0))
+        div_f = tk.Frame(self._mtf_f, bg=DARK_PANEL, pady=4)
+        div_f.pack(fill="x")
+        self._mtf_div_widgets = [sep, div_f]
+        for tf_lbl, dtype in div_tfs:
+            dr = tk.Frame(div_f, bg=DARK_PANEL)
+            dr.pack(fill="x", padx=10, pady=1)
+            if dtype == "bull":
+                tk.Label(dr, text="⚡ 상승 다이버전스", bg=DARK_PANEL, fg=POSITIVE,
+                         font=("Segoe UI", 8, "bold")).pack(side="left")
+                tk.Label(dr, text=f"  [{tf_lbl}]  가격↓ + StochRSI↑ → 반등 가능",
+                         bg=DARK_PANEL, fg=DIM_TEXT,
+                         font=("Segoe UI", 7)).pack(side="left")
+            else:
+                tk.Label(dr, text="⚠️ 하락 다이버전스", bg=DARK_PANEL, fg=ORANGE,
+                         font=("Segoe UI", 8, "bold")).pack(side="left")
+                tk.Label(dr, text=f"  [{tf_lbl}]  가격↑ + StochRSI↓ → 고점 경고",
+                         bg=DARK_PANEL, fg=DIM_TEXT,
+                         font=("Segoe UI", 7)).pack(side="left")
 
         # 종합 요약 → 🎯 Macro & 4TF Entry 탭으로 이동됨
 

@@ -147,6 +147,27 @@ def _fmt_elapsed(seconds: float) -> str:
     return f"{int(seconds // 3600)}시간 전"
 
 
+def _state_elapsed(bars: list[OHLCVBar], ks: list[float], now_ms: int) -> str | None:
+    """StochRSI 방향(K−D ≥ MIN_SPREAD ▲/▼)이 실제로 시작된 봉의 마감부터 경과 (2026-11-28).
+    백테스트 tf5 교차 추적(backtest_runner: 방향이 처음 나타난 1m 봉 시각부터, _bt_fmt_elapsed)과 같은 정의·형식.
+    기존은 앱이 그 방향을 처음 본 시각부터 → START 직후·처음 보는 종목은 실제 10일 된 방향도 '방금'·'1분 전'
+    (엔진 G6 품질 등급 지속성 점수가 백테스트와 달랐음, 실측 처음 볼 때 71%).
+    ks = calculate_with_series() K 시리즈 (ks[i] ↔ bars[len(bars) - len(ks) + i]). 방향 없음(↔)·계산 불가 → None.
+    받은 봉 전체가 같은 방향이면 받은 첫 봉부터 (실제는 그 이상)."""
+    if len(ks) < StochRSI.SMOOTH_D:
+        return None
+    ds = StochRSI._sma(ks, StochRSI.SMOOTH_D)
+    pairs = list(zip(ks[len(ks) - len(ds):], ds))   # 같은 봉의 (K, D)
+    cur = StochRSI._classify(*pairs[-1])
+    if cur == "↔":
+        return None
+    i = len(pairs) - 1
+    while i > 0 and StochRSI._classify(*pairs[i - 1]) == cur:
+        i -= 1
+    start_bar = bars[len(bars) - len(pairs) + i]
+    return _fmt_elapsed(max(0.0, (now_ms - (start_bar.close_time + 1)) / 1000.0))
+
+
 def _days_since_listing(onboard_date_ms: int) -> int:
     """상장 후 경과일 (소수점 버림) — onboard_date_ms: exchangeInfo symbols[i].onboardDate (Unix ms).
     엔진 신규 상장 금지(G8 common_new) 판정 입력(_days_listed)이자 Newly Listed·신규 배지 기준."""
@@ -282,7 +303,6 @@ class MiddleDataManager:
         self._onboard_map:     dict[str, int]             = {}
         self._tradfi_syms:     set[str]                   = set()   # TradFi 계약 심볼 (exchangeInfo, onboard와 함께 갱신)
         self._newly_syms:      set[str]                   = set()   # 추가 갱신 대상 신규 상장(30일 이내·TradFi 제외) — STAGE 실행마다 갱신
-        self._cross_ts_cache:  dict[str, dict[str, float]] = {}  # sym→{tf_key→교차 unix ts}
         self._spread_hist:     dict[str, deque]           = {}   # symbol → 최근 스프레드(%) 표본
         self._deriv_cache:     dict[str, tuple]           = {}   # symbol → (fr, oi, ls, oi_1h, 조회 시각) 마지막 REST 값 — WS 봉 마감 재계산용
         # 정산 펀딩비 재사용 — 값은 정산 시각에만 바뀌므로 다음 정산 전 재조회 생략 (fundingRate 500회/5분/IP 한도)
@@ -384,7 +404,6 @@ class MiddleDataManager:
             self._ind_cache.clear()
             self._ohlcv_cache.clear()
             self._ranking_rows.clear()
-            self._cross_ts_cache.clear()
             self._spread_hist.clear()
             self._deriv_cache.clear()
             self._forecast.clear()
@@ -762,28 +781,6 @@ class MiddleDataManager:
     def refresh_tickers_now(self) -> None:
         """즉시 ticker 갱신 (동기, 초기화 시 사용)."""
         threading.Thread(target=self._refresh_tickers, daemon=True).start()
-
-    def _resolve_elapsed(
-        self, sym: str, tf_key: str, new_dir: str, old_dir: str
-    ) -> str | None:
-        """StochRSI 교차 시점 기반 실제 elapsed 계산.
-
-        - new_dir == "↔": 교차 없음 → None (캐시에서 제거)
-        - new_dir != old_dir: 새 교차 발생 → 현재 시점 기록 후 "방금"
-        - new_dir == old_dir: 기존 교차 유지 → 기록된 시점에서 경과 시간 포맷
-        """
-        if new_dir == "↔":
-            with self._lock:
-                self._cross_ts_cache.get(sym, {}).pop(tf_key, None)
-            return None
-        now = time.time()
-        with self._lock:
-            sym_cache = self._cross_ts_cache.setdefault(sym, {})
-            if new_dir != old_dir or tf_key not in sym_cache:
-                # 방향 전환 또는 최초 기록 — 교차 시점 저장
-                sym_cache[tf_key] = now
-                return "방금"
-            return _fmt_elapsed(now - sym_cache[tf_key])
 
     # ══ 내부 갱신 ══════════════════════════════════════════════
 
@@ -1231,8 +1228,7 @@ class MiddleDataManager:
                 for tf, key in tf_key_map.items():
                     if tf in stoch:
                         r       = stoch[tf]
-                        old_dir = existing.get(key, {}).get("dir", "↔")
-                        elapsed = self._resolve_elapsed(sym, key, r.direction, old_dir)
+                        elapsed = _state_elapsed(bars[tf], stoch_series.get(tf, []), int(time.time() * 1000))
                         div     = DivergenceDetector.detect(
                                       bars[tf], stoch_series.get(tf, []))
                         ks = stoch_series.get(tf, [])
@@ -1663,8 +1659,8 @@ class MiddleDataManager:
             "_data_ready":  True,
         }
 
-        # StochRSI TF dict 추가 (실제 교차 시점 기반 elapsed)
-        cached_ind = self._ind_cache.get(symbol, {})
+        # StochRSI TF dict 추가 (elapsed = 방향이 실제 시작된 봉 마감부터 — 백테스트와 같은 정의, _state_elapsed)
+        now_ms = int(time.time() * 1000)
         for tf_key, tf_real in tf_key_map.items():
             r = stoch.get(tf_real)
             if r is None:
@@ -1672,8 +1668,7 @@ class MiddleDataManager:
                              "elapsed": None, "div": None,
                              "k_series": [], "d_series": [], "recent_volumes": []}
             else:
-                old_dir = cached_ind.get(tf_key, {}).get("dir", "↔")
-                elapsed = self._resolve_elapsed(symbol, tf_key, r.direction, old_dir)
+                elapsed = _state_elapsed(bars.get(tf_real, []), stoch_series.get(tf_real, []), now_ms)
                 div     = DivergenceDetector.detect(
                               bars.get(tf_real, []), stoch_series.get(tf_real, []))
                 ks = stoch_series.get(tf_real, [])
