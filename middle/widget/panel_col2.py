@@ -11,13 +11,13 @@ from tkinter import font as tkfont
 from middle.widget.constants import *
 
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
-from middle.widget.shared_context import get_ind, get_chart_bars, set_chart_symbol
+from middle.widget.shared_context import get_ind, get_chart_bars, set_chart_symbol, m4_use_macro
 import middle.widget.shared_context as _ctx
 
 
 # 2열 계산 전담 모듈
 from middle.col2_chart_indicators.coin_chart import CoinChart
-from middle.col2_chart_indicators.macro_4tf_entry import MacroFourTFEntry
+from middle.col2_chart_indicators.macro_4tf_entry import MacroFourTFEntry, TF_KEY, DATA_SHORT
 
 
 class _Col2Mixin:
@@ -92,11 +92,20 @@ class _Col2Mixin:
         elif tab == "mtf":
             self._mtf_f.pack(fill="both", expand=True)
             self._mtf_tab_btn.configure(bg=DARK_PANEL, fg=ACCENT_BLUE)
+            self._show_select_guide(self._mtf_f)
             self._refresh_mtf()
         elif tab == "macro":
             self._macro_f.pack(fill="both", expand=True)
             self._macro_tab_btn.configure(bg=DARK_PANEL, fg=ACCENT_BLUE)
+            self._show_select_guide(self._macro_f)
             self._refresh_macro()
+
+    def _show_select_guide(self, frame: tk.Frame) -> None:
+        """RANKING(종목 선택 전)에 MTF·Macro 탭이 빈 화면이면 Coin Chart와 같은 안내 문구 (2026-11-29).
+        기존: Sort by 4TF·Sharp 전환으로 탭이 바뀌면 안내 없이 빈 화면. 종목 선택 후 첫 갱신이 프레임을 비우고 새로 만듦."""
+        if getattr(self, "_app_state", "IDLE") == "RANKING" and not frame.winfo_children():
+            tk.Label(frame, text="← 1열에서 코인 심볼을 클릭하세요", bg=frame.cget("bg"), fg=DIM_TEXT,
+                     font=("Segoe UI", 10)).pack(expand=True)
 
     # ─── MTF StochRSI 패널 갱신 ─────────────────────────────
     _MTF_TF_ROWS = (
@@ -129,7 +138,7 @@ class _Col2Mixin:
         """K−D 차이·과매수/과매도로 점수·신호명·색 (방향 기준 K−D 2 = 엔진 MIN_SPREAD, 80·20 = 품질 등급 기준)."""
         diff = k - d
         if diff > 2:
-            if k > 80:  return +1, "과매수 진입 ⚠️",       ORANGE
+            if k > 80:  return +1, "과매수 진입 ⚠",       ORANGE
             if k < 20:  return +2, "과매도 골든크로스 !!",  POSITIVE
             return           +1, "골든크로스",             "#8ad7b5"
         if diff < -2:
@@ -266,7 +275,7 @@ class _Col2Mixin:
             row["time"].configure(text=self._mtf_time_text(elapsed), fg=self._mtf_time_col(elapsed, sig_col))
             if div in ("bull", "bear"):
                 div_tfs.append((self._MTF_TF_ROWS[i][0].strip(), div))
-                row["div"].configure(text="⚡ 상승 다이버전스" if div == "bull" else "⚠️ 하락 다이버전스",
+                row["div"].configure(text="⚡ 상승 다이버전스" if div == "bull" else "⚠ 하락 다이버전스",
                                      fg=POSITIVE if div == "bull" else ORANGE)
                 row["div"].pack(side="right", padx=(0, 6), after=row["time"])
             else:
@@ -300,7 +309,7 @@ class _Col2Mixin:
                          bg=DARK_PANEL, fg=DIM_TEXT,
                          font=("Segoe UI", 7)).pack(side="left")
             else:
-                tk.Label(dr, text="⚠️ 하락 다이버전스", bg=DARK_PANEL, fg=ORANGE,
+                tk.Label(dr, text="⚠ 하락 다이버전스", bg=DARK_PANEL, fg=ORANGE,
                          font=("Segoe UI", 8, "bold")).pack(side="left")
                 tk.Label(dr, text=f"  [{tf_lbl}]  가격↑ + StochRSI↓ → 고점 경고",
                          bg=DARK_PANEL, fg=DIM_TEXT,
@@ -309,27 +318,30 @@ class _Col2Mixin:
         # 종합 요약 → 🎯 Macro & 4TF Entry 탭으로 이동됨
 
     # ─── Macro & 4TF Entry 패널 갱신 ─────────────────────────
+    _MACRO_LOCAL = (("1M", "1m"), ("3M", "3m"), ("5M", "5m"), ("15M", "15m"))
+    _MACRO_PEND_THR = 5.0   # 비합의 TF |K-D| ≤ 5 → '교차 대기'
+
     def _refresh_macro(self) -> None:
+        """Macro & 4TF Entry 탭 갱신 — 위젯은 처음 1번만 만들고 이후 글자·색·막대만 바꾼다 (2026-11-29).
+        기존: 갱신마다 위젯 64~66개 삭제·재생성 → 1회 약 0.13초 화면 멈춤, Macro 탭을 보는 동안 분마다 약 3번."""
         if getattr(self, "_app_state", "IDLE") != "ANALYSIS":
             return   # 분석 중(종목 선택)일 때만 — 대기·Clear 후 탭 전환·Sort by 변경·늦은 예약이 옛 종목을 그리던 문제 (2026-11-28)
-        for w in self._macro_f.winfo_children():
-            w.destroy()
         sym = self._sel_var.get()
-        if sym:
-            self._build_macro_panel(sym)
+        w = getattr(self, "_macro_w", None)
+        if not sym or not w or not w["gauge"].winfo_exists():
+            # 처음·분석 패널 초기화(_clear_analysis_panels가 프레임 내용 삭제)·안내 문구 뒤 — 새로 만듦
+            for c in self._macro_f.winfo_children():
+                c.destroy()
+            self._macro_w = None
+            if not sym:
+                return
+            self._macro_w = self._build_macro_widgets()
+        self._update_macro(sym)
 
-    def _build_macro_panel(self, sym: str) -> None:  # noqa: C901
-        ind = get_ind(sym)
-        bpr = ind.get("bpr", 0.5)
-        vss = ind.get("vss", 1.0)
-
+    def _build_macro_widgets(self) -> dict:
+        """Macro & 4TF Entry 탭 위젯 생성 (값 없이) — 값은 _update_macro가 채움. 배치·글꼴은 기존과 같음."""
         f = self._macro_f
-
-        # ── 계산 전담: MacroFourTFEntry ──────────────────────────
-        result = MacroFourTFEntry.analyze_from_ind(ind, bpr, vss)
-        mt     = result.macro_trend
-        fa     = result.fourtf_align
-        sq     = result.signal_quality
+        w: dict = {}
 
         # ── Section 1: MACRO TREND ──────────────────────────────
         hdr1 = tk.Frame(f, bg=DARK_HEADER, pady=6)
@@ -340,64 +352,24 @@ class _Col2Mixin:
 
         gf = tk.Frame(f, bg=DARK_BG, pady=6)
         gf.pack(fill="x", padx=10)
-        g_cv = tk.Canvas(gf, bg="#1A1A1A", height=18, highlightthickness=0)
-        g_cv.pack(fill="x", expand=True)
-        _gauge_font = tkfont.Font(family="Segoe UI", size=9, weight="bold")
-        def _gauge(e=None, cv=g_cv, signed=mt.score, c=mt.color, label=mt.signal):
-            cv.delete("all"); w = cv.winfo_width() or 100
-            label_w = _gauge_font.measure(label) + 12
-            bar_w = max(0, w - label_w)
-            mid = bar_w // 2
-            cv.create_rectangle(0, 2, bar_w, 16, fill="#252525", outline="")
-            filled = int(abs(signed) * mid)
-            if signed >= 0:
-                cv.create_rectangle(mid, 3, mid + filled, 15, fill=c, outline="")
-            else:
-                cv.create_rectangle(mid - filled, 3, mid, 15, fill=c, outline="")
-            cv.create_line(mid, 1, mid, 17, fill=DIM_TEXT, width=1)
-            cv.create_text(w - 6, 9, text=label, fill=c, anchor="e", font=_gauge_font)
-        g_cv.bind("<Configure>", _gauge); g_cv.after(15, _gauge)
+        w["gauge"] = tk.Canvas(gf, bg="#1A1A1A", height=18, highlightthickness=0)
+        w["gauge"].pack(fill="x", expand=True)
+        w["gauge_font"] = tkfont.Font(family="Segoe UI", size=9, weight="bold")
+        w["g_val"] = (0.0, DIM_TEXT, "")
+        w["gauge"].bind("<Configure>", lambda e: self._draw_macro_gauge())
 
         ic_f = tk.Frame(f, bg=DARK_BG, pady=3)
         ic_f.pack(fill="x", padx=14)
-        for tf_name, lbl in (("1h", "1H"), ("4h", "4H"), ("1d", "1D")):
-            dr = mt.directions.get(tf_name, "↔")
-            c  = POSITIVE if dr == "▲" else (NEGATIVE if dr == "▼" else DIM_TEXT)
-            tk.Label(ic_f, text=f"{lbl} {dr}", bg=DARK_BG, fg=c,
-                     font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 20))
+        w["mac_dir"] = {}
+        for tf in ("1h", "4h", "1d"):
+            lb = tk.Label(ic_f, bg=DARK_BG, font=("Segoe UI", 9, "bold"))
+            lb.pack(side="left", padx=(0, 20))
+            w["mac_dir"][tf] = lb
+        # 엔진 거시 판정(G7.5 순점수) — 이 탭의 MACRO TREND(2/3 일치, 1열 4TF 공용)와 기준이 달라 함께 표시 (F1, 2026-11-29)
+        w["eng"] = tk.Label(ic_f, bg=DARK_BG, font=("Segoe UI", 8, "bold"))
+        w["eng"].pack(side="right")
 
         # ── Section 2: 4TF COMPLETE ALIGNMENT ───────────────────
-        cnt4     = fa.aligned_count
-        base4    = fa.base_dir if fa.base_dir != "↔" else None
-        avg_sp4  = fa.avg_spread
-        prog_col = fa.color
-        dir_sym  = base4 if base4 else "↔"
-
-        # 신선도 (디스플레이 전용 — elapsed 직접 읽기)
-        local_tfs = [(" 1M", "tf1"), (" 3M", "tf3"), (" 5M", "tf5"), ("15M", "tf15")]
-        fresh4 = 0
-        for _, key in local_tfs:
-            el = ind.get(key, {}).get("elapsed")
-            if el:
-                if el == "방금": fresh4 += 1
-                elif "분 전" in el:
-                    try:
-                        if int(el.split("분")[0].strip()) <= 30: fresh4 += 1
-                    except: pass
-        fresh_stars4 = "★" * min(4, fresh4) + "☆" * (4 - min(4, fresh4))
-        fresh_col4   = POSITIVE if fresh4 >= 3 else (YELLOW if fresh4 >= 2 else ORANGE)
-
-        # 비합의 TF 교차 임박 감지 (|K-D| ≤ 5 → "교차 대기" 표시)
-        _PEND_THR = 5.0
-        ap4_lbl = ""
-        if cnt4 == 3 and base4:
-            for lbl, key in local_tfs:
-                tf_d = ind.get(key, {})
-                if tf_d.get("dir", "↔") != base4:
-                    if abs(tf_d.get("k", 50.0) - tf_d.get("d", 50.0)) <= _PEND_THR:
-                        ap4_lbl = lbl.strip()
-                    break
-
         tk.Frame(f, bg=DARK_BG, height=5).pack(fill="x")
         hdr2 = tk.Frame(f, bg=DARK_HEADER, pady=6)
         hdr2.pack(fill="x")
@@ -410,140 +382,54 @@ class _Col2Mixin:
 
         sum4_f = tk.Frame(f, bg=DARK_BG, pady=5)
         sum4_f.pack(fill="x", padx=10)
-
-        if cnt4 == 4:
-            tk.Label(sum4_f, text=f"{dir_sym} 4/4", bg=DARK_BG, fg=prog_col,
-                     font=("Segoe UI", 10, "bold")).pack(side="left")
-            tk.Label(sum4_f, text=f"   avg +{avg_sp4:.1f}", bg=DARK_BG, fg=prog_col,
-                     font=("Consolas", 8)).pack(side="left")
-            tk.Label(sum4_f, text=fresh_stars4, bg=DARK_BG, fg=fresh_col4,
-                     font=("Segoe UI", 9, "bold")).pack(side="right")
-        elif cnt4 == 3:
-            s_col3 = "#8ad7b5" if base4 == "▲" else ORANGE
-            tk.Label(sum4_f, text=f"{dir_sym} 3/4", bg=DARK_BG, fg=s_col3,
-                     font=("Segoe UI", 10, "bold")).pack(side="left")
-            if ap4_lbl:
-                tk.Label(sum4_f, text=f"  ⏳ {ap4_lbl} 교차 대기", bg=DARK_BG, fg=YELLOW,
-                         font=("Segoe UI", 8)).pack(side="left")
-        else:
-            # 단기 추세 중립 (같은 방향 3개 미만) — 방향별 TF 수 표시
-            _u4 = sum(1 for v in fa.directions.values() if v == "▲")
-            _d4 = sum(1 for v in fa.directions.values() if v == "▼")
-            tk.Label(sum4_f, text=f"↔ 단기 중립   ▲{_u4} · ▼{_d4}", bg=DARK_BG, fg=DIM_TEXT,
-                     font=("Segoe UI", 10, "bold")).pack(side="left")
+        w["sum_main"] = tk.Label(sum4_f, bg=DARK_BG, font=("Segoe UI", 10, "bold"))
+        w["sum_main"].pack(side="left")
+        w["sum_sub"] = tk.Label(sum4_f, bg=DARK_BG, font=("Consolas", 8))     # 4/4 avg · 3/4 교차 대기
+        w["sum_sub"].pack(side="left")
+        w["sum_stars"] = tk.Label(sum4_f, bg=DARK_BG, font=("Segoe UI", 9, "bold"))   # 단기 4TF 신선 신호
+        w["sum_stars"].pack(side="right")
 
         # 4TF 개별 에너지 바 (1M / 3M / 5M / 15M) — grid 균등 4분할
         tk.Frame(f, bg="#2A2A2A", height=1).pack(fill="x", pady=(4, 0))
         bars_f = tk.Frame(f, bg=DARK_BG, pady=5)
         bars_f.pack(fill="x", padx=8)
-        for _ci in range(4):
-            bars_f.columnconfigure(_ci, weight=1, uniform="tf_col")
-
-        for _idx, (_tf_lbl, _tf_key, _tf_id) in enumerate((
-            ("1M",  "tf1",  "1m"),
-            ("3M",  "tf3",  "3m"),
-            ("5M",  "tf5",  "5m"),
-            ("15M", "tf15", "15m"),
-        )):
-            _tf_d    = ind.get(_tf_key, {})
-            _kv      = _tf_d.get("k", 50.0)
-            _dv      = _tf_d.get("d", 50.0)
-            _tf_dir  = fa.directions.get(_tf_id, "↔")
-            _aligned = base4 is not None and _tf_dir == base4
-            _pending = (not _aligned) and abs(_kv - _dv) <= _PEND_THR
-
-            if _aligned:
-                _bar_col  = prog_col
-                _stat_sym = "✓"
-                _stat_col = POSITIVE if base4 == "▲" else NEGATIVE
-            elif _pending:
-                _bar_col  = YELLOW
-                _stat_sym = "⏳"
-                _stat_col = YELLOW
-            else:
-                _bar_col  = ORANGE
-                _stat_sym = "✗"
-                _stat_col = ORANGE
-
-            _dir_col = POSITIVE if _tf_dir == "▲" else (NEGATIVE if _tf_dir == "▼" else DIM_TEXT)
-
-            _col_f = tk.Frame(bars_f, bg=DARK_BG)
-            _col_f.grid(row=0, column=_idx, sticky="nsew", padx=2)
-
-            _lbl_r = tk.Frame(_col_f, bg=DARK_BG)
-            _lbl_r.pack(fill="x")
-            tk.Label(_lbl_r, text=_tf_lbl, bg=DARK_BG, fg=DIM_TEXT,
+        for ci in range(4):
+            bars_f.columnconfigure(ci, weight=1, uniform="tf_col")
+        w["cols"] = {}
+        for idx, (lbl, tf) in enumerate(self._MACRO_LOCAL):
+            col_f = tk.Frame(bars_f, bg=DARK_BG)
+            col_f.grid(row=0, column=idx, sticky="nsew", padx=2)
+            lbl_r = tk.Frame(col_f, bg=DARK_BG)
+            lbl_r.pack(fill="x")
+            tk.Label(lbl_r, text=lbl, bg=DARK_BG, fg=DIM_TEXT,
                      font=("Consolas", 8, "bold")).pack(side="left")
-            tk.Label(_lbl_r, text=f" {_tf_dir}", bg=DARK_BG, fg=_dir_col,
-                     font=("Consolas", 8, "bold")).pack(side="left")
-            tk.Label(_lbl_r, text=f" {_stat_sym}", bg=DARK_BG, fg=_stat_col,
-                     font=("Segoe UI", 8)).pack(side="left")
-
-            _bar_cv = tk.Canvas(_col_f, bg="#1A1A1A", height=11, width=1,
-                                highlightthickness=0)
-            _bar_cv.pack(fill="x", pady=(2, 0))
-
-            def _draw_bar(e=None, cv=_bar_cv, k=_kv, bc=_bar_col):
-                cv.delete("all"); w = cv.winfo_width() or 60
-                cv.create_rectangle(0, 0, w, 11, fill="#252525", outline="")
-                filled = max(2, int(w * k / 100))
-                cv.create_rectangle(0, 1, filled, 10, fill=bc, outline="")
-            _bar_cv.bind("<Configure>", _draw_bar); _bar_cv.after(50, _draw_bar)
+            dr = tk.Label(lbl_r, bg=DARK_BG, font=("Consolas", 8, "bold"))
+            dr.pack(side="left")
+            st = tk.Label(lbl_r, bg=DARK_BG, font=("Segoe UI", 8))
+            st.pack(side="left")
+            cv = tk.Canvas(col_f, bg="#1A1A1A", height=11, width=1, highlightthickness=0)
+            cv.pack(fill="x", pady=(2, 0))
+            c = {"dir": dr, "stat": st, "bar": cv, "k": None, "bc": DIM_TEXT}
+            cv.bind("<Configure>", lambda e, c=c: self._draw_macro_bar(c))
+            w["cols"][tf] = c
 
         # Entry verdict
-        vd_f = tk.Frame(f, bg=DARK_BG, pady=3); vd_f.pack(fill="x", padx=10)
-        ap_lbl = ap4_lbl
-
-        if cnt4 == 4:
-            vi, vt, vc2 = "✅", f"{'롱' if base4=='▲' else '숏'} 진입 가능", \
-                          (POSITIVE if base4 == "▲" else NEGATIVE)
-        elif cnt4 == 3:
-            dir_lbl = "롱" if base4 == "▲" else "숏"
-            vi  = "⏳"
-            vt  = f"{dir_lbl} 3/4 대기 — {ap_lbl} 교차 중" if ap_lbl else f"{dir_lbl} 3/4 대기"
-            vc2 = YELLOW
-        elif cnt4 == 2:
-            vi, vt, vc2 = "⏸", "합의 형성 중 (2/4)", DIM_TEXT
-        else:
-            vi, vt, vc2 = "─ ", "대기 중", DIM_TEXT
-
-        # 1M 타점 품질
-        _tf1v  = ind.get("tf1", {})
-        _k1v   = _tf1v.get("k", 50.0)
-        _d1v   = _tf1v.get("d", 50.0)
-        _diff1 = _k1v - _d1v
-        if cnt4 == 4 and base4:
-            if base4 == "▲":
-                if _diff1 > 2 and _k1v < 20:  q_ic, q_tx, q_cl = "★", f"최적 타점  K:{_k1v:.0f}  과매도 골든크로스", POSITIVE
-                elif _diff1 > 2 and _k1v > 80: q_ic, q_tx, q_cl = "⚠️", f"추격 주의  K:{_k1v:.0f}  과매수 진입", ORANGE
-                elif _diff1 > 2:               q_ic, q_tx, q_cl = "○", f"양호 타점  K:{_k1v:.0f}  골든크로스", "#8ad7b5"
-                else:                          q_ic, q_tx, q_cl = "─", f"K:{_k1v:.0f}  교차 대기", DIM_TEXT
-            else:
-                if _diff1 < -2 and _k1v > 80:  q_ic, q_tx, q_cl = "★", f"최적 타점  K:{_k1v:.0f}  과매수 데드크로스", NEGATIVE
-                elif _diff1 < -2 and _k1v < 20: q_ic, q_tx, q_cl = "⚠️", f"추격 주의  K:{_k1v:.0f}  과매도 구간", ORANGE
-                elif _diff1 < -2:               q_ic, q_tx, q_cl = "○", f"양호 타점  K:{_k1v:.0f}  데드크로스", ORANGE
-                else:                           q_ic, q_tx, q_cl = "─", f"K:{_k1v:.0f}  교차 대기", DIM_TEXT
-        elif cnt4 >= 3 and base4:
-            if base4 == "▲" and _k1v < 20:  q_ic, q_tx, q_cl = "★", f"K:{_k1v:.0f}  과매도 구간 — 완성 시 최적 가능", POSITIVE
-            elif base4 == "▼" and _k1v > 80: q_ic, q_tx, q_cl = "★", f"K:{_k1v:.0f}  과매수 구간 — 완성 시 최적 가능", NEGATIVE
-            else:                             q_ic, q_tx, q_cl = "─", f"1M K:{_k1v:.0f}", DIM_TEXT
-        else:
-            q_ic, q_tx, q_cl = "─", f"1M K:{_k1v:.0f}", DIM_TEXT
-
-        vd_r2 = tk.Frame(vd_f, bg=DARK_BG); vd_r2.pack(fill="x")
-        tk.Label(vd_r2, text=vi, bg=DARK_BG, fg=vc2,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Label(vd_r2, text=f"  {vt}", bg=DARK_BG, fg=vc2,
-                 font=("Segoe UI", 9, "bold")).pack(side="left")
-        q_row = tk.Frame(vd_f, bg=DARK_BG); q_row.pack(fill="x")
-        tk.Label(q_row, text=f"     1M  {q_ic}", bg=DARK_BG, fg=q_cl,
-                 font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(q_row, text=f"  {q_tx}", bg=DARK_BG, fg=q_cl,
-                 font=("Segoe UI", 8)).pack(side="left")
+        vd_f = tk.Frame(f, bg=DARK_BG, pady=3)
+        vd_f.pack(fill="x", padx=10)
+        vd_r2 = tk.Frame(vd_f, bg=DARK_BG)
+        vd_r2.pack(fill="x")
+        w["vd_ic"] = tk.Label(vd_r2, bg=DARK_BG, font=("Segoe UI", 10, "bold"))
+        w["vd_ic"].pack(side="left")
+        w["vd_tx"] = tk.Label(vd_r2, bg=DARK_BG, font=("Segoe UI", 9, "bold"))
+        w["vd_tx"].pack(side="left")
+        q_row = tk.Frame(vd_f, bg=DARK_BG)
+        q_row.pack(fill="x")
+        w["q_ic"] = tk.Label(q_row, bg=DARK_BG, font=("Segoe UI", 8))
+        w["q_ic"].pack(side="left")
+        w["q_tx"] = tk.Label(q_row, bg=DARK_BG, font=("Segoe UI", 8))
+        w["q_tx"].pack(side="left")
 
         # ── Section 3: SIGNAL QUALITY ───────────────────────────
-        stars = "★" * min(5, sq.fresh_count) + "☆" * (5 - min(5, sq.fresh_count))
-
         tk.Frame(f, bg=DARK_BG, height=5).pack(fill="x")
         hdr3 = tk.Frame(f, bg=DARK_HEADER, pady=6)
         hdr3.pack(fill="x")
@@ -551,26 +437,189 @@ class _Col2Mixin:
                  font=("Segoe UI", 9, "bold")).pack(side="left", padx=10)
         tk.Frame(f, bg="#333333", height=1).pack(fill="x")
 
-        sq_f = tk.Frame(f, bg=DARK_PANEL, pady=5); sq_f.pack(fill="x")
-        r1 = tk.Frame(sq_f, bg=DARK_PANEL); r1.pack(fill="x", padx=10, pady=1)
+        sq_f = tk.Frame(f, bg=DARK_PANEL, pady=5)
+        sq_f.pack(fill="x")
+        r1 = tk.Frame(sq_f, bg=DARK_PANEL)
+        r1.pack(fill="x", padx=10, pady=1)
         tk.Label(r1, text="Score", bg=DARK_PANEL, fg=DIM_TEXT,
                  font=("Segoe UI", 8), width=6, anchor="w").pack(side="left")
-        tk.Label(r1, text=f"{sq.score:+.2f}", bg=DARK_PANEL, fg=sq.score_color,
-                 font=("Consolas", 9, "bold")).pack(side="left")
-        tk.Label(r1, text=f"  {sq.direction}", bg=DARK_PANEL, fg=sq.score_color,
-                 font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(r1, text=f"   Agreement  {sq.agree_n}/{sq.n_valid}  {int(sq.agree_pct*100)}%",
-                 bg=DARK_PANEL, fg=sq.agree_color, font=("Segoe UI", 8)).pack(side="left")
-        r2 = tk.Frame(sq_f, bg=DARK_PANEL); r2.pack(fill="x", padx=10, pady=1)
+        w["sq_score"] = tk.Label(r1, bg=DARK_PANEL, font=("Consolas", 9, "bold"))
+        w["sq_score"].pack(side="left")
+        w["sq_dir"] = tk.Label(r1, bg=DARK_PANEL, font=("Segoe UI", 8))
+        w["sq_dir"].pack(side="left")
+        w["sq_agree"] = tk.Label(r1, bg=DARK_PANEL, font=("Segoe UI", 8))
+        w["sq_agree"].pack(side="left")
+        r2 = tk.Frame(sq_f, bg=DARK_PANEL)
+        r2.pack(fill="x", padx=10, pady=1)
         tk.Label(r2, text="Fresh", bg=DARK_PANEL, fg=DIM_TEXT,
                  font=("Segoe UI", 8), width=6, anchor="w").pack(side="left")
-        tk.Label(r2, text=stars, bg=DARK_PANEL, fg=sq.fresh_color,
-                 font=("Consolas", 9, "bold")).pack(side="left")
-        tk.Label(r2, text=f"  {sq.fresh_count} signals", bg=DARK_PANEL, fg=sq.fresh_color,
-                 font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(r2, text=f"   Reliability  {sq.reliability}%",
-                 bg=DARK_PANEL, fg=sq.rely_color, font=("Segoe UI", 8)).pack(side="left")
-        # ── (end of _build_macro_panel) ─────────────────────────
+        w["sq_stars"] = tk.Label(r2, bg=DARK_PANEL, font=("Consolas", 9, "bold"))
+        w["sq_stars"].pack(side="left")
+        w["sq_fresh"] = tk.Label(r2, bg=DARK_PANEL, font=("Segoe UI", 8))
+        w["sq_fresh"].pack(side="left")
+        w["sq_rely"] = tk.Label(r2, bg=DARK_PANEL, font=("Segoe UI", 8))
+        w["sq_rely"].pack(side="left")
+        return w
+
+    def _draw_macro_gauge(self) -> None:
+        """MACRO TREND 게이지 — 가운데 0, 오른쪽 상승·왼쪽 하락 + 신호 이름."""
+        w = self._macro_w
+        cv = w["gauge"]
+        if not cv.winfo_exists():
+            return
+        signed, c, label = w["g_val"]
+        cv.delete("all")
+        width = cv.winfo_width() or 100
+        label_w = w["gauge_font"].measure(label) + 12
+        bar_w = max(0, width - label_w)
+        mid = bar_w // 2
+        cv.create_rectangle(0, 2, bar_w, 16, fill="#252525", outline="")
+        filled = int(abs(signed) * mid)
+        if signed >= 0:
+            cv.create_rectangle(mid, 3, mid + filled, 15, fill=c, outline="")
+        else:
+            cv.create_rectangle(mid - filled, 3, mid, 15, fill=c, outline="")
+        cv.create_line(mid, 1, mid, 17, fill=DIM_TEXT, width=1)
+        cv.create_text(width - 6, 9, text=label, fill=c, anchor="e", font=w["gauge_font"])
+
+    @staticmethod
+    def _draw_macro_bar(c: dict) -> None:
+        """단기 TF K 막대 (데이터 부족이면 막대 없음)."""
+        cv = c["bar"]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        width = cv.winfo_width() or 60
+        cv.create_rectangle(0, 0, width, 11, fill="#252525", outline="")
+        if c["k"] is not None:
+            cv.create_rectangle(0, 1, max(2, int(width * c["k"] / 100)), 10, fill=c["bc"], outline="")
+
+    def _update_macro(self, sym: str) -> None:  # noqa: C901
+        """Macro & 4TF Entry 값 갱신 (위젯 재생성 없음)."""
+        ind = get_ind(sym)
+        result = MacroFourTFEntry.analyze_from_ind(ind, ind.get("bpr", 0.5), ind.get("vss", 1.0))
+        mt, fa, sq = result.macro_trend, result.fourtf_align, result.signal_quality
+        w = self._macro_w
+
+        # ── Section 1: MACRO TREND + 엔진 거시 판정 ──────────────
+        w["g_val"] = (mt.score, mt.color, mt.signal)
+        self._draw_macro_gauge()
+        for tf, lbl in (("1h", "1H"), ("4h", "4H"), ("1d", "1D")):
+            dr = mt.directions.get(tf, "↔")
+            c  = POSITIVE if dr == "▲" else (NEGATIVE if dr == "▼" else DIM_TEXT)
+            w["mac_dir"][tf].configure(text=f"{lbl} {dr}", fg=c)
+        es = mt.engine_score
+        gate_on = m4_use_macro()
+        blocked = ("롱" if es <= -1 else "숏" if es >= 1 else "") if gate_on else ""
+        if not gate_on:
+            eng_tx, eng_col = f"엔진 거시 {es:+d}/3 · 현재 모드 미적용", DIM_TEXT
+        elif blocked:
+            eng_tx, eng_col = f"엔진 거시 {es:+d}/3 · {blocked} 보류", ORANGE
+        else:
+            eng_tx, eng_col = f"엔진 거시 {es:+d}/3 · 보류 없음", DIM_TEXT
+        w["eng"].configure(text=eng_tx, fg=eng_col)
+
+        # ── Section 2: 4TF COMPLETE ALIGNMENT ───────────────────
+        cnt4  = fa.aligned_count
+        base4 = fa.base_dir if fa.base_dir != "↔" else None
+        side  = ("롱" if base4 == "▲" else "숏") if base4 else ""
+        fr4   = fa.fresh_count
+        if fa.n_valid == 0:
+            w["sum_main"].configure(text=DATA_SHORT, fg=DIM_TEXT)
+            w["sum_sub"].configure(text="")
+            w["sum_stars"].configure(text="")
+        elif cnt4 == 4:
+            w["sum_main"].configure(text=f"{base4} 4/4", fg=fa.color)
+            w["sum_sub"].configure(text=f"   avg +{fa.avg_spread:.1f}", fg=fa.color, font=("Consolas", 8))
+            w["sum_stars"].configure(text="★" * fr4 + "☆" * (4 - fr4),
+                                     fg=POSITIVE if fr4 >= 3 else (YELLOW if fr4 >= 2 else ORANGE))
+        else:
+            w["sum_stars"].configure(text="")
+            if cnt4 == 3:
+                w["sum_main"].configure(text=f"{base4} 3/4", fg=fa.color)
+            else:
+                # 단기 추세 중립 (같은 방향 3개 미만) — 방향별 TF 수 표시
+                u4 = sum(1 for v in fa.directions.values() if v == "▲")
+                d4 = sum(1 for v in fa.directions.values() if v == "▼")
+                w["sum_main"].configure(text=f"↔ 단기 중립   ▲{u4} · ▼{d4}", fg=DIM_TEXT)
+            w["sum_sub"].configure(text="")
+
+        pending = ""   # 3/4일 때 남은 1개 TF가 교차 임박(|K-D| ≤ 5)이면 그 TF
+        for lbl, tf in self._MACRO_LOCAL:
+            c = w["cols"][tf]
+            td = ind.get(TF_KEY[tf], {})
+            tf_dir = fa.directions.get(tf, "↔")
+            if tf_dir == "—":
+                c["dir"].configure(text=" —", fg=DIM_TEXT)
+                c["stat"].configure(text=" 부족", fg=DIM_TEXT)
+                c["k"] = None
+                self._draw_macro_bar(c)
+                continue
+            kv, dv = td.get("k", 50.0), td.get("d", 50.0)
+            aligned = base4 is not None and tf_dir == base4
+            if aligned:
+                bc, sym_, sc = fa.color, "✓", (POSITIVE if base4 == "▲" else NEGATIVE)
+            elif abs(kv - dv) <= self._MACRO_PEND_THR:
+                bc, sym_, sc = YELLOW, "⏳", YELLOW
+                if cnt4 == 3:
+                    pending = lbl
+            else:
+                bc, sym_, sc = ORANGE, "✗", ORANGE
+            c["dir"].configure(text=f" {tf_dir}", fg=POSITIVE if tf_dir == "▲" else (NEGATIVE if tf_dir == "▼" else DIM_TEXT))
+            c["stat"].configure(text=f" {sym_}", fg=sc)
+            c["k"], c["bc"] = kv, bc
+            self._draw_macro_bar(c)
+        if cnt4 == 3 and pending:
+            w["sum_sub"].configure(text=f"  ⏳ {pending} 교차 대기", fg=YELLOW, font=("Segoe UI", 8))
+
+        # Entry verdict — 4TF 정렬 사실만 표시 (진입 여부는 엔진 게이트 전체가 결정) · 엔진 거시가 그 방향을 보류하면 함께 표시
+        if fa.n_valid == 0:
+            vi, vt, vc = "─ ", DATA_SHORT, DIM_TEXT
+        elif cnt4 == 4:
+            if blocked == side:
+                vi, vt, vc = "⏸", f"4TF {side} 정렬 4/4 — 엔진 거시 {side} 보류", ORANGE
+            else:
+                vi, vt, vc = "✅", f"4TF {side} 정렬 4/4", (POSITIVE if base4 == "▲" else NEGATIVE)
+        elif cnt4 == 3:
+            vi = "⏳"
+            vt = f"{side} 3/4 대기 — {pending} 교차 중" if pending else f"{side} 3/4 대기"
+            vc = YELLOW
+        else:
+            vi, vt, vc = "─ ", "대기 중", DIM_TEXT
+        w["vd_ic"].configure(text=vi, fg=vc)
+        w["vd_tx"].configure(text=f"  {vt}", fg=vc)
+
+        # 1M 타점 품질 (방향 기준 K−D ≥ 2 = MTF 탭 _mtf_signal과 같은 신호명)
+        t1 = ind.get("tf1", {})
+        k1, d1 = t1.get("k", 50.0), t1.get("d", 50.0)
+        if fa.directions.get("1m") == "—":
+            q_ic, q_tx, q_cl = "─", f"1M {DATA_SHORT}", DIM_TEXT
+        elif cnt4 == 4:
+            # 4/4 = 1M도 기준 방향(K−D ≥ 2)과 같음 — 과매도·과매수 위치로 타점 구분
+            _, sig_tx, sig_col = self._mtf_signal(k1, d1)
+            if base4 == "▲" and k1 < 20:   q_ic, q_tx, q_cl = "★", f"최적 타점  K:{k1:.1f}  과매도 골든크로스", POSITIVE
+            elif base4 == "▼" and k1 > 80: q_ic, q_tx, q_cl = "★", f"최적 타점  K:{k1:.1f}  과매수 데드크로스", NEGATIVE
+            elif base4 == "▲" and k1 > 80: q_ic, q_tx, q_cl = "⚠", f"추격 주의  K:{k1:.1f}  과매수 진입", ORANGE
+            elif base4 == "▼" and k1 < 20: q_ic, q_tx, q_cl = "⚠", f"추격 주의  K:{k1:.1f}  과매도 구간", ORANGE
+            else:                           q_ic, q_tx, q_cl = "○", f"양호 타점  K:{k1:.1f}  {sig_tx}", sig_col
+        elif cnt4 == 3:
+            if base4 == "▲" and k1 < 20:   q_ic, q_tx, q_cl = "★", f"K:{k1:.1f}  과매도 구간 — 완성 시 최적 가능", POSITIVE
+            elif base4 == "▼" and k1 > 80: q_ic, q_tx, q_cl = "★", f"K:{k1:.1f}  과매수 구간 — 완성 시 최적 가능", NEGATIVE
+            else:                           q_ic, q_tx, q_cl = "─", f"1M K:{k1:.1f}", DIM_TEXT
+        else:
+            q_ic, q_tx, q_cl = "─", f"1M K:{k1:.1f}", DIM_TEXT
+        w["q_ic"].configure(text=f"     1M  {q_ic}", fg=q_cl)
+        w["q_tx"].configure(text=f"  {q_tx}", fg=q_cl)
+
+        # ── Section 3: SIGNAL QUALITY ───────────────────────────
+        fr = min(7, sq.fresh_count)
+        w["sq_score"].configure(text=f"{sq.score:+.2f}", fg=sq.score_color)
+        w["sq_dir"].configure(text=f"  {sq.direction}", fg=sq.score_color)
+        w["sq_agree"].configure(text=f"   Agreement  {sq.agree_n}/{sq.n_valid}  {int(sq.agree_pct * 100)}%",
+                                fg=sq.agree_color)
+        w["sq_stars"].configure(text="★" * fr + "☆" * (7 - fr), fg=sq.fresh_color)   # 전 7TF (기존 5칸 — 6·7개 표시 안 됨)
+        w["sq_fresh"].configure(text=f"  {sq.fresh_count} signals", fg=sq.fresh_color)
+        w["sq_rely"].configure(text=f"   Reliability  {sq.reliability}%", fg=sq.rely_color)
 
     # ─── 차트 갱신 ────────────────────────────────────────────
     # Coin Chart = tk Canvas 정식 차트 (2026-11-23 사용자 결정 — 실행되지 않던 matplotlib 경로 삭제:

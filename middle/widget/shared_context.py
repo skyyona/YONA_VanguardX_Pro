@@ -176,6 +176,14 @@ def set_chart_symbol(symbol: str) -> None:
         _data_mgr.set_chart_symbol(symbol)
 
 
+def m4_use_macro() -> bool:
+    """1열 Sort by와 이름이 같은 엔진 모드의 use_macro(G7.5 거시 게이트 적용 여부) — data_manager._m4_use_macro 단일 정의
+    (1열 M4 준비 '거시차단'과 같은 기준). 매니저 없으면 False."""
+    if _data_mgr is not None:
+        return _data_mgr._m4_use_macro()
+    return False
+
+
 def _live_ranking() -> list:
     """실데이터 DataManager에서 랭킹 반환. DataManager 없으면 빈 리스트."""
     return _data_mgr.get_ranking_rows() if _data_mgr is not None else []

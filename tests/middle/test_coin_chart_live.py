@@ -487,7 +487,8 @@ def test_col2_not_drawn_unless_analysis(root, monkeypatch, state):
     built = []
     p._build_mtf_rows = lambda: [{"box": p._mtf_f}]
     p._update_mtf = lambda s: built.append(("mtf", s))
-    p._build_macro_panel = lambda s: built.append(("macro", s))
+    p._build_macro_widgets = lambda: {"gauge": p._macro_f}
+    p._update_macro = lambda s: built.append(("macro", s))
     p._refresh_chart()
     p._refresh_mtf()
     p._refresh_macro()
