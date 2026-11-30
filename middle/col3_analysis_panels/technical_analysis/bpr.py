@@ -1,8 +1,8 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/bpr.py
 BPR — Buying Pressure Ratio (매수 압박 비율)
-매수 체결량 / 전체 체결량 비율 (0.0 ~ 1.0)
-Taker Long/Short ratio 또는 캔들 위치로 추정
+1시간봉 최근 14개에서 종가가 봉 범위 안 어디에 있는지의 평균 (0.0 ~ 1.0) — 캔들 위치 추정
+(체결 방향·Taker 비율이 아님)
 """
 from __future__ import annotations
 

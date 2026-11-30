@@ -412,23 +412,23 @@ def test_render_forecast_states(monkeypatch, root):
     p = _Panel(root)
     monkeypatch.setattr(col3, "forecast_enabled", lambda: False)
     monkeypatch.setattr(col3, "get_forecast", lambda s: None)
-    p._render_forecast("AUSDT")
+    p._render_verdict_rows(p._forecast_specs("AUSDT"))
     assert _texts(p._verdict_f)[:3] == ["🔮 가격 예고 (12시간)", "─ 판정식 없음", "  forecast_params.json 학습 필요"]
     for w in p._verdict_f.winfo_children(): w.destroy()
     monkeypatch.setattr(col3, "forecast_enabled", lambda: True)
-    p._render_forecast("AUSDT")
+    p._render_verdict_rows(p._forecast_specs("AUSDT"))
     assert "─ 계산 중" in _texts(p._verdict_f)
     for w in p._verdict_f.winfo_children(): w.destroy()
     feats = {n: 0.0 for n in FEATURE_NAMES} | {"r24": 18.04, "dd_high": -1.52, "oi4h": -4.07}
     t = 1_794_200_400_000
     monkeypatch.setattr(col3, "get_forecast", lambda s: {"t": t, "feats": feats, "text": fc.LABEL_TEXT["peak_drop"],
                                                          "status": "실사용 검증 중"})
-    p._render_forecast("AUSDT")
+    p._render_verdict_rows(p._forecast_specs("AUSDT"))
     tx = _texts(p._verdict_f)
     assert tx[1] == "▼ 급등 고점 이탈" and tx[2] == "  12시간 내 하락 전환 가능성 높음"
     from datetime import datetime
     assert tx[3] == f"{datetime.fromtimestamp(t / 1000):%H:%M} 판정 · 24h +18.0% · 고점 대비 -1.5% · OI 4h -4.1% · 실사용 검증 중"
     for w in p._verdict_f.winfo_children(): w.destroy()
     monkeypatch.setattr(col3, "get_forecast", lambda s: {"t": t, "feats": None, "text": fc.INSUFFICIENT_TEXT, "status": ""})
-    p._render_forecast("AUSDT")
+    p._render_verdict_rows(p._forecast_specs("AUSDT"))
     assert _texts(p._verdict_f) == ["🔮 가격 예고 (12시간)", "─ 판단 보류", "  5분 봉·OI 24시간 연속 기록 부족 (휴장·신규 상장 등)"]

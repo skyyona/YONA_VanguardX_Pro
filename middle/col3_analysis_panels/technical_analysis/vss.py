@@ -1,8 +1,8 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/vss.py
 VSS — Volume Surge Score
-현재 캔들 거래량 / 과거 N봉 평균 거래량 비율
-Sharp rise·decline 스코어링 및 기술분석 패널에 사용
+마지막 마감 5분봉 거래대금 / 직전 N봉 평균 비율
+Sharp rise·decline·Newly 스코어링 및 3열 기술 분석 표시에 사용
 """
 from __future__ import annotations
 
@@ -52,5 +52,5 @@ class VSS:
 
     @staticmethod
     def color(v: float) -> str:
-        return _ORA if v > 1.8 else (_YEL if v > 1.0 else _DIM)
+        return _ORA if v > 1.8 else (_YEL if v >= 1.0 else _DIM)   # label과 같은 경계 (기존 1.0: 문구 Normal·색 Low)
 

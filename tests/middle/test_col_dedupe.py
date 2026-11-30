@@ -54,6 +54,7 @@ def _dm(monkeypatch, ind: dict) -> MiddleDataManager:
     m._vol_rank = {s: i + 1 for i, s in enumerate(ind)}   # 갱신 대상(거래량 상위 100) — 지표 사용 (_ind_fresh)
     m._engine_sym = m._last_detail_sym = ""
     m._lock, m._forecast, m._forecaster = threading.Lock(), {}, Forecaster(None)   # 가격 예고 — 판정식 없음
+    m._ohlcv_cache, m._fr_hours = {}, {}   # 3열 엔진 판단 G2 15m 봉·펀딩비 정산 간격 — 없음 (2026-11-29)
     monkeypatch.setattr(_ctx, "_data_mgr", m)
     return m
 
@@ -174,5 +175,5 @@ def test_verdict_derivative_line_uses_shared_player(monkeypatch, root):
     p = MiddlePanel.__new__(MiddlePanel)
     p._verdict_f, p._sel_var, p._sort_mode = tk.Frame(root), tk.StringVar(root, "WUSDT"), "Volatility"
     p._refresh_verdict()
-    line = [t for t, _ in _labels(p._verdict_f) if t.startswith("OI ")]
-    assert line == ["OI +0.0%·💰 FR+·🐋 고래"]            # 강도순 · 상세 갱신 저장값(청산 헌터) 아님
+    line = [t for t, _ in _labels(p._verdict_f) if t.startswith("OI(")]
+    assert line == ["OI(10분) +0.0%·💰 FR+·🐋 고래"]   # OI 기간 표기 (2026-11-29 — Sharp·4TF·Newly OI(1h)와 구분)            # 강도순 · 상세 갱신 저장값(청산 헌터) 아님

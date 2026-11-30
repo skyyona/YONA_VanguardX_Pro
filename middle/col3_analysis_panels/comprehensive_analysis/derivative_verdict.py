@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from middle.col3_analysis_panels.derivative_analysis.funding_rate import daily_funding_pct
 from middle.widget.constants import (
     POSITIVE as _POSITIVE, NEGATIVE as _NEGATIVE,
     ORANGE as _ORANGE, ACCENT_BLUE as _ACCENT_BLUE,
@@ -37,12 +38,14 @@ class DerivativeVerdictPanel:
         player_tags:    list,          # PlayerTag 리스트
         fr_pct:         float = 0.0,   # 펀딩비 %
         long_pct:       float = 50.0,  # 롱 계좌 비율 %
-        rec_leverage:   int   = 10,    # 권장 레버리지 (주의 계산용)
+        leverage:       int   = 10,    # 하루 펀딩비 계산 레버리지 (엔진 모드 설정 — 없으면 권장)
+        leverage_src:   str   = "엔진", # 레버리지 출처 표시 ("엔진" | "권장")
+        interval_h:     int   = 8,     # 정산 간격(시간) — data_manager.funding_interval_hours
     ) -> DerivativeVerdictResult:
         """OI·Player·FR·L/S → 파생 종합 판단 라인 생성."""
 
         # ① 파생 요약 라인
-        oi_txt   = f"OI {oi_change_pct:+.1f}%"
+        oi_txt   = f"OI(10분) {oi_change_pct:+.1f}%"   # 10분 OI 변화 — Sharp·4TF·Newly 'OI(1h)'와 구분
         player_txt = (
             "·".join(" ".join(t[0].split()[:2]) for t in player_tags)
             if player_tags else "세력 감지 없음"
@@ -61,14 +64,16 @@ class DerivativeVerdictPanel:
             color=oi_col,
         )
 
-        # ② 주의 라인 (FR 과열 시)
+        # ② 주의 라인 (FR 과열 시) — 실제 정산 간격·지불 방향 (FR > 0 롱 지불·숏 수취, FR < 0 반대)
+        #    기존: 하루 3회 고정·방향 없이 '비용' (2026-11-29)
         warnings: list[DerivativeVerdict] = []
         if abs(fr_pct) > 0.03:
-            daily = abs(fr_pct) * 3 * rec_leverage
+            daily = daily_funding_pct(fr_pct, interval_h, leverage)
+            payer, receiver = ("롱", "숏") if fr_pct > 0 else ("숏", "롱")
             warnings.append(DerivativeVerdict(
                 prefix="주의 ",
-                summary=f"펀딩비 {fr_pct:+.3f}%",
-                suffix=f"→ 하루 {daily:.1f}% 비용 누적",
+                summary=f"펀딩비 {fr_pct:+.3f}% ({interval_h}h 정산)",
+                suffix=f"→ {payer} 하루 {daily:.1f}% 지불·{receiver} 수취 ({leverage_src} {leverage}배)",
                 color=_ORANGE,
             ))
 

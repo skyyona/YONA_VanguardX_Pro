@@ -1,7 +1,7 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/ema_alignment.py
-EMA 정배열·역배열 판단 (5 / 10 / 20 기간)
-4TF Optimization 스코어링 + 기술분석 패널 표시에 사용
+EMA 정배열·역배열 판단 (5 / 10 / 20 기간, 1시간봉) + EMA50
+1열 추세 단계·3열 기술 분석·종합분석 표시에 사용 — 엔진 G_ema는 EMA5 vs EMA50 비교(정배열 정의와 다름)
 """
 from __future__ import annotations
 

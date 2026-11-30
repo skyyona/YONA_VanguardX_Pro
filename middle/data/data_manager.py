@@ -55,9 +55,9 @@ _KLINES_LIMITS: dict[str, int] = {
     "1m": 200, "3m": 200, "5m": 200, "15m": 200, "1h": 200,
     "4h": 80,  "1d": 80,
 }
-# VWAP·5m ATR%는 5m 봉 전체를 쓰므로 5m 199봉 확대 전 창 유지 (VWAP 표시·5m ATR% 손절 제안 값 불변)
-_VWAP_ATR5M_BARS_TOPN   = 59   # STAGE3
-_VWAP_ATR5M_BARS_DETAIL = 79   # _refresh_detail
+# VWAP·5m ATR%는 5m 봉 전체를 쓰지 않고 최근 79봉 창 (VWAP 표시·5m ATR% 손절 제안 값 불변 — 상세 갱신 기존 값)
+# STAGE3·상세 갱신 공용 (2026-11-29: 기존 STAGE3 59봉 → 같은 봉에서 VWAP 위치 15.8% 다름, 마지막에 쓴 경로 값이 표시됨)
+_VWAP_ATR5M_BARS = 79
 _CHART_CLOSED_KEEP      = 250  # 2열 차트 WS 마감 봉 보관 수 (분봉별) — 캐시 200봉 + 여유
 # 2열 차트 전용 봉 수 (2026-11-25 사용자 결정) — 4h·1d 공용 캐시 80봉(1열 일일 추세·엔진 G7.5 기준, 변경 불가)으로는
 # EMA50 시작값 영향이 남음 → 차트용으로 251봉(마감 250) 따로 받음. 150종목 4h 실측 표시 60봉 EMA50 오차
@@ -80,7 +80,7 @@ _STAGE2_FIELDS = ("long_ratio", "funding_rate", "oi_change", "oi_change_1h", "_s
 # 채점용 롱숏·FR이 실제 값으로 인정되는 최대 경과 (초) — STAGE2 3회 주기: 연속 2회 조회 실패까지 직전 실제 값 사용 (2026-11-16 H)
 _DERIV_FRESH_SEC = 180.0
 _STAGE3_FIELDS = (
-    "atr", "atr_pct", "atr_pct_5m", "vss", "bpr", "price_change_pct",
+    "atr", "atr_pct", "atr_pct_5m", "vss", "bpr", "price_change_pct", "rsi", "_bars_1h",
     "pattern", "align", "e5", "e10", "e20", "e50",
     "volume_ratio", "swing_bull", "swing_bear", "vwap", "_data_ready", "_atr_ready", "high_24h_pct",
     "tf1", "tf3", "tf5", "tf15", "tf1h", "tf4h", "tf1d",
@@ -101,7 +101,7 @@ from middle.analysis.forecast import compute_features, Forecaster, INSUFFICIENT_
 # M4 준비(1열) = 엔진 M4Entry와 같은 G2 RSI 함수·같은 모드 설정(use_macro) — 엔진 모듈은 중단을 import하지 않음(순환 없음)
 from bottom_engine.strategy.rsi_divergence import calc_rsi_series
 from bottom_engine.strategy_settings.strategy_loader import StrategyLoader
-from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config
+from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, MODE_CONFIG
 from bottom_engine.engine_core.sl_calculator import SLCalculator
 
 from middle.col3_analysis_panels.technical_analysis.rsi import RSI
@@ -113,10 +113,9 @@ from middle.col3_analysis_panels.technical_analysis.vwap import VWAP
 from middle.col3_analysis_panels.technical_analysis.candle_pattern import CandlePattern
 from middle.col2_chart_indicators.mtf_stochrsi import StochRSI, StochRSIResult
 from middle.col2_chart_indicators.divergence_detector import DivergenceDetector
+from middle.col2_chart_indicators.macro_4tf_entry import engine_macro_score
 from middle.col3_analysis_panels.derivative_analysis.liquidation_proximity import LiquidationProximityPanel
-from middle.col3_analysis_panels.comprehensive_analysis.recommended_leverage import RecommendedLeverage
 from middle.analysis.tag_detector import TagDetector, TagDetectionResult
-from middle.col3_analysis_panels.player_detection.energy_balance import EnergyBalance
 
 # ── 색상 상수 (middle_panel.py 와 동일 팔레트) ─────────────────
 _POS  = "#11de93"
@@ -308,6 +307,7 @@ class MiddleDataManager:
         # 정산 펀딩비 재사용 — 값은 정산 시각에만 바뀌므로 다음 정산 전 재조회 생략 (fundingRate 500회/5분/IP 한도)
         self._fr_cache:        dict[str, FundingRateData] = {}   # symbol → 마지막으로 받은 정산 펀딩비
         self._fr_window:       dict[str, tuple[int, int]] = {}   # symbol → (마지막 정산 시각, 다음 정산 시각) ms
+        self._fr_hours:        dict[str, int]             = {}   # symbol → 정산 간격(시간) — fundingInfo에 있는 종목만 (없으면 8)
         # 가격 예고 — 판정식 forecast_params.json (없거나 형식 오류면 비활성)
         self._forecaster = Forecaster.load()
         self._forecast_log: Path = forecast_log_path(self._forecaster.version)   # 판정식 버전별 기록 파일
@@ -418,9 +418,20 @@ class MiddleDataManager:
         """선택 심볼 상세 데이터 비동기 갱신 요청."""
         now = time.time()
         with self._lock:
-            if (symbol == self._last_detail_sym
-                    and now - self._last_detail_time < _DETAIL_COOLDOWN):
-                return
+            cooled = (symbol == self._last_detail_sym
+                      and now - self._last_detail_time < _DETAIL_COOLDOWN)
+            cached = symbol in self._ind_cache
+        if cooled:
+            # 같은 종목 3초 안 재요청 — 조회는 생략하되, 캐시가 있으면 완료 알림으로 2열·3열을 다시 그림
+            # (기존: Clear 직후 같은 종목 재선택 시 알림이 없어 3열이 '1열에서 클릭' 안내로 남음, 2026-11-29 B5)
+            cb = self._on_detail_ready_cb
+            if cb is not None and cached:
+                try:
+                    cb(symbol)
+                except Exception:
+                    pass
+            return
+        with self._lock:
             self._last_detail_sym  = symbol
             self._last_detail_time = now
             pinned = bool(self._engine_sym)
@@ -616,6 +627,14 @@ class MiddleDataManager:
         ob = self._onboard_map.get(symbol, 0)
         return _days_since_listing(ob) if ob else 0
 
+    def listing_age_hours(self, symbol: str) -> float | None:
+        """상장 후 경과 시간(시간) — onboardDate 미상이면 None. 3열 기술 분석 신규 상장 안내용
+        (get_listing_days는 '24시간 미만'과 '미상'이 모두 0이라 구분 불가, 2026-11-30)."""
+        ob = self._onboard_map.get(symbol, 0)
+        if not ob:
+            return None
+        return max(0.0, (time.time() * 1000 - ob) / 3_600_000)
+
     def get_ticker(self, symbol: str) -> SymbolTicker | None:
         """심볼 최신 24h ticker (WS·REST 병합본). 없으면 None."""
         return self._tkr_map.get(symbol)
@@ -648,6 +667,50 @@ class MiddleDataManager:
         """같은 이름 엔진 모드의 G_K 5분 K 기준 (롱 최대, 숏 최소) — M4Entry G_K와 같은 설정값 (3열 표시 전용, 읽기만)."""
         cfg = get_mode_config(mode)
         return cfg.k_long_max, cfg.k_short_min
+
+    def engine_gates(self, symbol: str, mode: str, ind: dict) -> dict | None:
+        """3열 '엔진 판단' 줄용 — 1열 Sort by와 이름이 같은 엔진 모드 기준, M4Entry 게이트 중 진입 방향을 막는 3개를
+        엔진과 같은 계산·순서로 판정 (2026-11-29): G0 모드 방향 고정 → G2 15m 마감 봉 19개 RSI(14) 50 기준
+        (trading_engine: 봉 부족이면 50 → 양쪽 통과) → G7.5 거시 순점수(use_macro 모드).
+        mode·ind = 화면(3열)이 쓰는 Sort by 모드·지표. 반환 {"mode", "leverage"(모드 설정), "long"·"short": 차단 사유 또는 None}.
+        엔진 모드가 아니면(Pending Listing) None.
+        G1 다이버전스·G4 ATR·G6 등급 등 다른 게이트는 판정하지 않음 — 차단 없음이 진입 보장은 아님 (설정은 읽기만)."""
+        if mode not in MODE_CONFIG:
+            return None
+        with self._lock:
+            b15 = list(self._ohlcv_cache.get(symbol, {}).get("15m", []))
+        p   = StrategyLoader.load_or_default(mode)
+        cfg = get_mode_config(mode)
+        rsi15 = 50.0
+        if len(b15) >= _G2_RSI_BARS:
+            _r = calc_rsi_series([b.close for b in b15[-_G2_RSI_BARS:]], period=14)
+            if _r:
+                rsi15 = _r[-1]
+        mac = engine_macro_score(ind) if p.use_macro else None
+
+        def _block(is_long: bool) -> str | None:
+            if is_long and cfg.direction_bias == "short_only":
+                return "숏 전용 모드"
+            if not is_long and cfg.direction_bias == "long_only":
+                return "롱 전용 모드"
+            if is_long and rsi15 < 50.0:
+                return f"15m RSI {rsi15:.1f} < 50 (G2)"
+            if not is_long and rsi15 > 50.0:
+                return f"15m RSI {rsi15:.1f} > 50 (G2)"
+            if mac is not None and ((is_long and mac <= -1) or (not is_long and mac >= 1)):
+                return f"거시 {mac:+d}/3 (G7.5)"
+            return None
+
+        # 3열 기술 분석 '엔진 기준값' 표시용 (판정 아님) — G2 15m RSI·G_ema 적용 여부·G5 거래량 배수 기준 (2026-11-30)
+        return {"mode": mode, "leverage": p.leverage, "long": _block(True), "short": _block(False),
+                "rsi15": rsi15, "rsi15_ready": len(b15) >= _G2_RSI_BARS,
+                "macro_ema": cfg.macro_ema, "volume_mult": cfg.volume_mult}
+
+    def funding_interval_hours(self, symbol: str) -> int:
+        """펀딩비 정산 간격(시간) — fundingInfo(간격이 조정된 종목만 포함)에 있으면 그 값, 없으면 바이낸스 기본 8시간.
+        STAGE2(_refresh_funding_window)가 갱신 — 3열 펀딩비 하루 비용 계산용 (2026-11-29, 기존 8시간 고정)."""
+        with self._lock:
+            return self._fr_hours.get(symbol, 8)
 
     def bars_ready(self, symbol: str) -> bool:
         """봉 지표(ATR% 등)가 실제 값인지 — 지금 갱신되는 종목(_ind_fresh)이고 STAGE3·상세 갱신 봉 지표가 들어온 경우.
@@ -1041,8 +1104,16 @@ class MiddleDataManager:
                 continue
             if nxt > 0 and h > 0:
                 win[sym] = (nxt - h * 3_600_000, nxt)
+        fr_hours: dict[str, int] = {}
+        for s, h in hours.items():
+            try:
+                if s and h and int(h) > 0:
+                    fr_hours[s] = int(h)
+            except (TypeError, ValueError):
+                continue
         with self._lock:
             self._fr_window = win
+            self._fr_hours  = fr_hours
 
     def _get_funding(self, symbol: str) -> FundingRateData | None:
         """가장 최근 정산 펀딩비 (fundingRate?limit=1 — 백테스트 이력과 같은 정산 값).
@@ -1099,6 +1170,11 @@ class MiddleDataManager:
                         ind = merged
                     if sym != self._engine_sym:   # 엔진 종목 청산 값은 상세 경로 값 유지 (엔진 입력 불변)
                         _apply_liq(ind)
+                        # 선택 종목의 WS 봉 마감 재계산(_on_kline_closed → _compute_detail)이 클릭 때 받은 롱숏·FR로
+                        # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 둘 다 받았으면 재계산 입력도 최신으로.
+                        # 엔진 종목은 매분 상세 갱신(refresh_detail_now)이 맡으므로 엔진 입력은 바꾸지 않음
+                        if ls and fr and sym in self._deriv_cache:
+                            self._deriv_cache[sym] = (fr, oi, ls, oi_1h, now_s)
                     self._ind_cache[sym] = ind
             except Exception:
                 pass
@@ -1158,7 +1234,7 @@ class MiddleDataManager:
 
                 b1h = bars.get("1h", [])
                 b5m = bars.get("5m", [])
-                b5m_w = b5m[-_VWAP_ATR5M_BARS_TOPN:]   # VWAP·5m ATR% 기존 창
+                b5m_w = b5m[-_VWAP_ATR5M_BARS:]   # VWAP·5m ATR% 창 (상세 갱신과 같음)
 
                 # ── 지표 계산 ────────────────────────────────
                 atr    = AtrPercent.calculate(b1h) if b1h              else 2.0
@@ -1177,6 +1253,10 @@ class MiddleDataManager:
 
                 ind["atr"]        = atr
                 ind["_atr_ready"] = len(b1h) >= _ATR_MIN_BARS   # False → Volatility '데이터 부족' (값은 기존대로)
+                ind["_bars_1h"]   = len(b1h)                     # 3열 지표별 데이터 부족 판정 (RSI·ATR 15 · EMA 20·50)
+                if b1h:
+                    # 1h RSI — 상세 갱신과 같은 계산 (기존 STAGE3 미계산 → 상세 갱신 없으면 클릭 시점 값 고정·없으면 50, 2026-11-29)
+                    ind["rsi"] = round(RSI.calculate(b1h), 2)
                 ind["atr_pct"]    = atr
                 ind["atr_pct_5m"] = atr_5m
                 vss = VSS.calculate(b5m or b1h) if (b5m or b1h) else 1.0
@@ -1487,7 +1567,7 @@ class MiddleDataManager:
             # 지표 계산 (1h 기준)
             b1h  = bars.get("1h", [])
             b5m  = bars.get("5m", [])
-            b5m_w = b5m[-_VWAP_ATR5M_BARS_DETAIL:]   # VWAP·5m ATR% 기존 창
+            b5m_w = b5m[-_VWAP_ATR5M_BARS:]   # VWAP·5m ATR% 창 (STAGE3와 같음)
             rsi  = RSI.calculate(b1h)
             bpr  = BPR.from_candles(b1h)
             vss  = VSS.calculate(b5m or b1h)
@@ -1522,15 +1602,8 @@ class MiddleDataManager:
                 price_chg_pct=price_chg,
             )
 
-            # 에너지 균형
-            eb = EnergyBalance.calculate(
-                bpr=bpr, rsi_1h=rsi,
-                vwap_above=(vwap_r.position == "above"),
-                stochrsi_k_1h=stoch.get("1h", StochRSI.calculate([])).k,
-            )
-
-            # 권장 레버리지
-            lev = RecommendedLeverage.calculate(atr, long_pct, eb.long_ratio)
+            # 에너지 균형·권장 레버리지는 3열이 표시할 때 현재 값으로 계산 (2026-11-29 — 기존: 상세 갱신 때만 계산해
+            # STAGE2·STAGE3가 바꾼 ATR·롱숏과 어긋남, 에너지 계산식은 3열과 중복)
 
             # ind dict 구성
             ind = self._build_ind_dict(
@@ -1538,8 +1611,8 @@ class MiddleDataManager:
                 stoch_series=stoch_series,
                 rsi=rsi, bpr=bpr, vss=vss, atr=atr, atr_5m=atr_5m, ema=ema,
                 vwap_r=vwap_r, pat=pat, fr_pct=fr_pct, oi_chg=oi_chg, oi_1h=oi_1h,
-                long_pct=long_pct, liq=liq, lev=lev.leverage,
-                player_keys=list(det.keys), eb=eb,
+                long_pct=long_pct, liq=liq,
+                player_keys=list(det.keys),
                 ls_ts=deriv_ts if ls else 0.0, fr_ts=deriv_ts if fr else 0.0,
                 atr_ready=len(b1h) >= _ATR_MIN_BARS,
             )
@@ -1591,8 +1664,8 @@ class MiddleDataManager:
         self, symbol, tkr, bars, stoch,
         stoch_series,
         rsi, bpr, vss, atr, atr_5m, ema, vwap_r, pat,
-        fr_pct, oi_chg, oi_1h, long_pct, liq, lev,
-        player_keys, eb,
+        fr_pct, oi_chg, oi_1h, long_pct, liq,
+        player_keys,
         ls_ts=0.0, fr_ts=0.0, atr_ready=False,
     ) -> dict:
         price = tkr.last_price if tkr else 1.0
@@ -1612,6 +1685,7 @@ class MiddleDataManager:
             "atr":        atr,      # SYMBOL_IND에서 "atr" 키 사용
             "atr_pct":    atr,      # 두 이름 모두 지원
             "atr_pct_5m": atr_5m,   # 5m ATR% — SL 자동 계산용
+            "_bars_1h":   len(bars.get("1h", [])),   # 3열 지표별 데이터 부족 판정 (RSI·ATR 15 · EMA 20·50)
             # EMA
             "e5":    ema.ema5,
             "e10":   ema.ema10,
@@ -1632,8 +1706,6 @@ class MiddleDataManager:
             # 청산 근접도 (추정)
             "liq_long_pct":  liq.liq_long_pct,
             "liq_short_pct": liq.liq_short_pct,
-            # 권장 레버리지
-            "rec_leverage": lev,
             # 차트용
             "base":  round(price, 8),
             "trend": 0.0,
@@ -1646,8 +1718,6 @@ class MiddleDataManager:
                 "rank":  self._vol_rank.get(symbol, 999),
                 "usd_b": round((tkr.volume_usdt / 1e9) if tkr else 0.0, 3),
             },
-            # 에너지
-            "_energy_long_ratio": round(eb.long_ratio, 4),
             # Player 태그 (내부용) — _player_keys: 절단 전 전체 키 (엔진 금지 조건)
             #   상세 갱신에서만 생성 — 없으면 엔진은 Player 판정 데이터 미준비로 진입 보류
             #   (화면 표시 태그는 get_player 단일 정의 사용)
@@ -1693,11 +1763,10 @@ class MiddleDataManager:
             "align": "혼조", "vwap": "VWAP 근접", "pattern": "분석 중 …",
             "funding_rate": 0.0, "oi_change": 0.0, "oi_change_1h": 0.0, "long_ratio": 50.0,
             "price_change_pct": round(tkr.price_change_pct, 4),
-            "liq_long_pct": -2.0, "liq_short_pct": 2.0, "rec_leverage": 10,
+            "liq_long_pct": -2.0, "liq_short_pct": 2.0,
             "base": tkr.last_price, "trend": 0.0,
             "volume": {"rank": self._vol_rank.get(tkr.symbol, 999),
                        "usd_b": round(tkr.volume_usdt / 1e9, 3)},
-            "_energy_long_ratio": 0.5,
             "_days_listed": 9999,
             "volume_ratio": 1.0,
             "swing_bull": False,
@@ -1716,10 +1785,9 @@ class MiddleDataManager:
             "e5": 100.0, "e10": 99.0, "e20": 98.0, "e50": 97.0,
             "align": "혼조", "vwap": "VWAP 근접", "pattern": "분석 중 …",
             "funding_rate": 0.0, "oi_change": 0.0, "oi_change_1h": 0.0, "long_ratio": 50.0,
-            "liq_long_pct": -2.0, "liq_short_pct": 2.0, "rec_leverage": 10,
+            "liq_long_pct": -2.0, "liq_short_pct": 2.0,
             "base": 100.0, "trend": 0.0,
             "volume": {"rank": 999, "usd_b": 0.0},
-            "_energy_long_ratio": 0.5,
             "_days_listed": 9999,
             "volume_ratio": 1.0,
             "swing_bull": False,

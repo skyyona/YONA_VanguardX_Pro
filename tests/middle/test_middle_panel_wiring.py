@@ -133,8 +133,9 @@ def test_select_sort_cross_column_sequence(mode, state):
     p._select_sort(mode, popup)
 
     tab = {"4TF Optimization": "macro", "Sharp rise": "mtf", "Sharp decline": "mtf"}.get(mode, "chart")
-    # 3열 판정 다시 그리기는 분석 중(종목 선택 상태)일 때만 (2026-11-12 B-2)
-    expected = [("tab", tab)] + ([("verdict",)] if state == "ANALYSIS" else []) + [("rebuild",)]
+    # 3열 다시 그리기는 분석 중(종목 선택 상태)일 때만 (2026-11-12 B-2) — 1열 재구성 뒤 새 목록 기준으로
+    # 화면이 한가할 때 현재 3열 탭 갱신 (2026-11-29 B2: 기존 재구성 전 옛 목록으로 그림)
+    expected = [("tab", tab)] + ([("after", "idle", "_refresh_mid_visible")] if state == "ANALYSIS" else []) + [("rebuild",)]
     if mode == "Pending Listing":
         # P2: '로드 중'으로 먼저 바꾼 뒤(조회 시작) 재빌드 — 기존 after(0) 예약은 옛 목록을 먼저 그렸음
         expected.insert(0, ("pending_load",))
@@ -149,7 +150,7 @@ def test_select_sort_without_title_label_still_refreshes():
     p = _panel(_sort_mode="24h Ticker", _sort_btn=None, _verdict_title_lbl=None,
                _hdr_labels=[_Lbl() for _ in range(6)], _app_state="ANALYSIS", _time_fixed=False)
     p._select_sort("Volatility", _Popup())
-    assert p.calls == [("tab", "chart"), ("verdict",), ("rebuild",)]
+    assert p.calls == [("tab", "chart"), ("after", "idle", "_refresh_mid_visible"), ("rebuild",)]
 
 
 # ── Time Fix 타이머: 30초마다 ANALYSIS 선택 심볼 상세 갱신 요청 ────────────

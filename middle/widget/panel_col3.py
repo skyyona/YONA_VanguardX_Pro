@@ -3,14 +3,15 @@ middle/widget/panel_col3.py
 3열 분석 패널 (기술지표/파생/에너지/종합판단) 믹스인
 """
 from __future__ import annotations
+import math
 from datetime import datetime
 import tkinter as tk
-import tkinter.ttk as ttk
 from middle.widget.constants import *
 
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
 from middle.widget.shared_context import (bars_ready, fr_ready, get_ind, _live_ranking, get_ticker_info, get_player,
-                                         get_listing_days, get_forecast, forecast_enabled, get_row)
+                                         get_listing_days, get_forecast, forecast_enabled, get_row,
+                                         engine_gates, funding_interval_hours, listing_age_hours)
 import middle.widget.shared_context as _ctx
 from middle.col3_analysis_panels.derivative_analysis.open_interest import OpenInterestPanel
 from middle.col3_analysis_panels.derivative_analysis.funding_rate import FundingRatePanel
@@ -21,11 +22,14 @@ from middle.col3_analysis_panels.technical_analysis.vss import VSS
 from middle.analysis.atr_percent import AtrPercent
 from middle.col3_analysis_panels.comprehensive_analysis.technical_verdict import TechnicalVerdictPanel
 from middle.col3_analysis_panels.comprehensive_analysis.derivative_verdict import DerivativeVerdictPanel
+from middle.col3_analysis_panels.comprehensive_analysis.recommended_leverage import RecommendedLeverage
+from middle.col3_analysis_panels.player_detection.energy_balance import EnergyBalance
 from middle.analysis.newlisted_lifecycle import lifecycle_summary
 from middle.analysis.tag_detector import TagDetector
 from middle.col1_ranking.ranking.sharp_rise_scorer import SharpRiseScorer
 from middle.col1_ranking.ranking.sharp_decline_scorer import SharpDeclineScorer
 from middle.analysis.trend import trend_text
+from middle.col2_chart_indicators.mtf_stochrsi import StochRSI
 
 
 class _Col3Mixin:
@@ -171,194 +175,196 @@ class _Col3Mixin:
                 self._assigned_sym = new_val
                 self._refresh_header()
 
-    # ─── 지표 패널 갱신 (좌측 230px 세로 배치) ──────────────────
-    def _refresh_indicators(self) -> None:
-        for w in self._ind_f.winfo_children():
-            w.destroy()
+    # ─── 3열 기술 분석 탭 — 지표 (줄 재사용 렌더러, 2026-11-30) ──────────
+    # 기존: 갱신마다 위젯 33~41개 삭제·재생성(약 65~100ms) · 데이터 준비 전 기본값을 측정값처럼 표시 · 30일 넘은 코인에도 'Recent' 안내
+    _BARS_OK = 10_000   # _bars_1h 키가 없는 지표(이전 형식) → 봉 충분으로 간주
 
+    def _refresh_indicators(self) -> None:
         sym  = self._sel_var.get()
         ind  = get_ind(sym)
-        _days = get_listing_days(sym)   # 1열 행·Newly Listed와 같은 정의 (거래량 상위 200 밖 포함)
+        if not ind.get("_data_ready", True):
+            # 데이터 준비 전(_simple_ind·_default_ind) — RSI 50·BPR 0.5·ATR 2.0 등 기본값을 측정값처럼 쓰지 않음
+            self._render_rows(self._ind_f, [("label", "⚠ 데이터 준비 중 — 상세 갱신 후 지표 표시", ORANGE,
+                                             ("Segoe UI", 8, "bold"), 8, (4, 2))], "_ind_pool")
+            return
+        specs = self._listing_specs(sym, ind)
 
-        # ── 신규 상장 코인 분석 신뢰도 경고 배너 ────────────────
-        if _days > 0:
-            if _days <= 7:
-                _warn_bg  = "#1A0A00"
-                _warn_col = ORANGE
-                _warn_ico = "⚠"
-                _warn_ttl = f"D+{_days} Ultra New — 데이터 부족"
-                _valid    = "✅ 유효: 에너지·VSS·Player·OI·FR"
-                _invalid  = "❌ 제한: M4 준비·추세·4TF·Macro"
-            elif _days <= 30:
-                _warn_bg  = "#1A1400"
-                _warn_col = YELLOW
-                _warn_ico = "⚠"
-                _warn_ttl = f"D+{_days} New — 일부 분석 제한"
-                _valid    = "✅ 유효: 에너지·VSS·Player·OI·FR"
-                _invalid  = "⚠ 주의: 4TF·Macro 부분 제한"
-            else:
-                _warn_bg  = DARK_PANEL
-                _warn_col = DIM_TEXT
-                _warn_ico = "ℹ"
-                _warn_ttl = f"D+{_days} Recent — 1D 데이터 제한적"
-                _valid    = "✅ 대부분 분석 유효"
-                _invalid  = "ℹ 1D 기반 거시 분석 참고 수준"
+        # 4개 지표 — 1h(RSI·BPR·ATR%)는 1h 봉 15개 미만이면 계산 불가(기본값) → '데이터 부족'
+        n1h   = ind.get("_bars_1h", self._BARS_OK)
+        ok1h  = n1h >= 15
+        short = f"데이터 부족 (1h {n1h}봉)"
+        rsi = round(ind.get("rsi", 50.0), 1)     # 문구·색 판정도 표시 값 기준 (70.04 → '70.0 (Overbought)' 모순 방지)
+        bpr = round(ind.get("bpr", 0.5), 2)
+        vss = round(ind.get("vss", 1.0), 2)
+        atr = ind.get("atr", 0.0)
+        atr_ok = ok1h and ind.get("_atr_ready", True) and atr > 0
+        if ok1h:
+            specs.append(("bar", "RSI 1h", rsi / 100.0, RSI.color(rsi), f"{rsi:.1f} {RSI.label(rsi)}", RSI.color(rsi)))
+            specs.append(("bar", "BPR 1h", bpr, BPR.color(bpr), f"{bpr:.2f} {BPR.label(bpr)}", BPR.color(bpr)))
+        else:
+            specs.append(("bar", "RSI 1h", 0.0, DIM_TEXT, short, DIM_TEXT))
+            specs.append(("bar", "BPR 1h", 0.0, DIM_TEXT, short, DIM_TEXT))
+        specs.append(("bar", "VSS 5m", vss / 2.5, VSS.color(vss), f"{vss:.2f} {VSS.label(vss)}", VSS.color(vss)))
+        if atr_ok:
+            specs.append(("bar", "ATR% 1h", atr / 10.0, ACCENT_BLUE, f"{atr:.2f} (변동성)", ACCENT_BLUE))
+        else:
+            specs.append(("bar", "ATR% 1h", 0.0, DIM_TEXT, short if not ok1h else "데이터 부족", DIM_TEXT))
+        specs += self._tech_badges(sym, ind, vss, atr, atr_ok)
 
-            wb = tk.Frame(self._ind_f, bg=_warn_bg, pady=4)
-            wb.pack(fill="x", padx=6, pady=(2, 4))
-            tk.Label(wb, text=f"{_warn_ico} {_warn_ttl}",
-                     bg=_warn_bg, fg=_warn_col,
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", padx=6)
-            tk.Label(wb, text=_valid,
-                     bg=_warn_bg, fg="#7FBF7F",
-                     font=("Segoe UI", 7), anchor="w").pack(fill="x", padx=8)
-            tk.Label(wb, text=_invalid,
-                     bg=_warn_bg, fg=_warn_col,
-                     font=("Segoe UI", 7), anchor="w").pack(fill="x", padx=8)
-            # ── 라이프사이클 감지 결과 — 봉 지표·FR·OI 실제 값일 때만 (N7: 기본값으로 '펌프 미발생' 표시 방지,
-            #    N-1: 1시간 OI 입력 — STAGE2가 멈춘 동안 옛 OI로 판정하지 않음, Newly 채점과 같은 fr_ready) ──
-            _lc_res = lifecycle_summary(_days, ind) if fr_ready(sym) else None
-            if _lc_res:
-                _, _lc_lbl, _lc_col, _ = _lc_res
-                _pchg = ind.get("price_change_pct", 0.0)
-                _h24p = ind.get("high_24h_pct",     0.0)
-                _vss  = ind.get("vss",              1.0)
-                tk.Frame(wb, bg="#333333", height=1).pack(
-                    fill="x", padx=4, pady=(3, 2))
-                tk.Label(wb, text=_lc_lbl,
-                         bg=_warn_bg, fg=_lc_col,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", padx=6)
-                tk.Label(wb,
-                         text=f"   24h {_pchg:+.1f}%  고점차 {_h24p:+.1f}%  VSS {_vss:.1f}",
-                         bg=_warn_bg, fg=DIM_TEXT,
-                         font=("Consolas", 7), anchor="w").pack(fill="x", padx=6)
-
-        # 5개 지표 — 한 행씩 세로 배치 (ind.get으로 KeyError 방지)
-        _rsi = ind.get("rsi", 50.0)
-        _bpr = ind.get("bpr", 0.5)
-        _vss = ind.get("vss", 1.0)
-        _atr = ind.get("atr", 0.0)
-        specs = [
-            ("RSI",  _rsi,  100.0, RSI.color(_rsi),        RSI.label(_rsi)),
-            ("BPR",  _bpr,    1.0, BPR.color(_bpr),        BPR.label(_bpr)),
-            ("VSS",  _vss,    2.5, VSS.color(_vss),        VSS.label(_vss)),
-            ("ATR%", _atr,   10.0, ACCENT_BLUE,            "(변동성)"),
-        ]
-        for name, val, mx, col, lbl in specs:
-            row = tk.Frame(self._ind_f, bg=DARK_PANEL)
-            row.pack(fill="x", padx=8, pady=2)
-
-            # 지표명 (고정 너비)
-            tk.Label(row, text=name, bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 9, "bold"), width=7,
-                     anchor="w").pack(side="left")
-
-            # Canvas 비례 바 (패널 너비에 맞게 자동 확장)
-            ratio = min(max(val / mx, 0.0), 1.0)
-            bar_cv = tk.Canvas(row, bg="#1A1A1A", height=10, width=120,
-                               highlightthickness=0)
-            bar_cv.pack(side="left", fill="x", expand=True, padx=(2, 4))
-
-            def _redraw(event=None, cv=bar_cv, r=ratio, c=col):
-                cv.delete("all")
-                w = cv.winfo_width()
-                if w < 2:
-                    return
-                filled = int(w * r)
-                cv.create_rectangle(0, 0, w, 10, fill="#1A1A1A", outline="")
-                if filled > 0:
-                    cv.create_rectangle(0, 1, filled, 9, fill=c, outline="")
-
-            bar_cv.bind("<Configure>", _redraw)
-            bar_cv.after(15, _redraw)
-
-            # 값 + 레이블 (고정 너비)
-            val_str = (f"{val:.1f}" if mx >= 10
-                       else f"{val:.2f}" if mx <= 2.5
-                       else f"{val:.1f}")
-            tk.Label(row, text=f"{val_str} {lbl}",
-                     bg=DARK_PANEL, fg=col,
-                     font=("Segoe UI", 9), width=14,
-                     anchor="w").pack(side="left")
-
-            # Sort by="Sharp rise"/"Sharp decline" 모드: VSS는 선정 점수의 'VSS 거래량 에너지' 항목 → 배지 표시
-            if name == "VSS" and self._sort_mode in ("Sharp rise", "Sharp decline"):
-                _s_vss = 2 if val > 1.5 else 1 if val > 1.2 else 0
-                tk.Label(row, text=f"  🎯 {self._sort_mode} 핵심 (+{_s_vss}점)",
-                         bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 7, "bold"), anchor="w").pack(side="left")
-
-            # Sort by="Volatility" 모드: ATR%이 정렬 기준 → 변동성 등급 배지 표시
-            if name == "ATR%" and self._sort_mode == "Volatility":
-                tk.Label(row, text=f"  🎯 Volatility 정렬 기준 ({AtrPercent.label(val)})",
-                         bg=DARK_PANEL, fg=AtrPercent.color(val),
-                         font=("Segoe UI", 7, "bold"), anchor="w").pack(side="left")
-
-            # Sort by="4TF Optimization" 모드: ATR은 점수 항목 아님(2026-11-16 제거) — 엔진 4TF 모드 G4 범위 안 여부만 표시
-            if name == "ATR%" and self._sort_mode == "4TF Optimization":
-                _band4 = _ctx.engine_atr_band("4TF Optimization")
-                if _band4 is not None:
-                    _ok = _band4[0] <= val <= _band4[1]
-                    tk.Label(row, text=f"  엔진 4TF ATR 범위 {_band4[0]:.2f}~{_band4[1]:.1f}% {'✅' if _ok else '❌'}",
-                             bg=DARK_PANEL, fg=POSITIVE if _ok else ORANGE,
-                             font=("Segoe UI", 7, "bold"), anchor="w").pack(side="left")
-
-            # Sort by="Newly Listed" 모드: VSS는 ①Volume Surge 점수 항목 → 배지 표시
-            if name == "VSS" and self._sort_mode == "Newly Listed":
-                _res_nl = self._calc_newlist_score(sym)
-                _s_surge = _res_nl["scores"]["surge"]
-                tk.Label(row, text=f"  🎯 Volume Surge (+{_s_surge}점)",
-                         bg=DARK_PANEL, fg=ACCENT_BLUE if _s_surge > 0 else DIM_TEXT,
-                         font=("Segoe UI", 7, "bold"), anchor="w").pack(side="left")
-
-        # 구분선
-        tk.Frame(self._ind_f, bg="#333333", height=1).pack(fill="x", padx=8, pady=(4, 2))
-
-        # ② 패턴 + VWAP — 1행 병렬 (📊 패턴  |  💧 VWAP)
+        specs.append(("sep", "#333333", 8, (4, 2)))
+        # 캔들 패턴(마지막 마감 5m 봉) | VWAP(5m 최근 79봉 — 세션 VWAP 아님)
         _vwap_val = ind.get("vwap", "")
         vwap_col  = POSITIVE if "위" in _vwap_val else (NEGATIVE if "아래" in _vwap_val else DIM_TEXT)
-        pv_row = tk.Frame(self._ind_f, bg=DARK_PANEL)
-        pv_row.pack(fill="x", padx=6, pady=(2, 4))
-        tk.Label(pv_row, text=f"📊 {ind.get('pattern', '—')}",
-                 bg=DARK_PANEL, fg=YELLOW,
-                 font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-        tk.Label(pv_row, text="  |  ",
-                 bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(pv_row, text=f"💧 {ind.get('vwap', '—')}",
-                 bg=DARK_PANEL, fg=vwap_col,
-                 font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
+        specs.append(self._row(self._seg(f"📊 {ind.get('pattern', '—')}", YELLOW, ("Segoe UI", 8, "bold"), anchor="w"),
+                               self._seg("  |  ", DIM_TEXT, ("Segoe UI", 8)),
+                               self._seg(f"💧 {_vwap_val or '—'}", vwap_col, ("Segoe UI", 8, "bold"), anchor="w"),
+                               padx=6, pady=(2, 0)))
+        specs.append(("label", "패턴 = 마지막 마감 5분봉 · VWAP = 5분봉 최근 79개(약 6.6시간)", DIM_TEXT, ("Consolas", 7), 8, (0, 4)))
+        self._render_rows(self._ind_f, specs, "_ind_pool")
 
-    # ─── EMA + 추세 패널 갱신 (좌측 230px 세로 배치) ────────────
+    def _listing_specs(self, sym: str, ind: dict) -> list:
+        """신규 상장 분석 신뢰도 안내 — 상장 36일 미만만 (1일봉 StochRSI 최소 36봉).
+        기존: 30일 초과 분기에 상한이 없어 BTC(상장 2,622일)에도 'Recent — 1D 데이터 제한적' 3줄 ·
+        24시간 미만은 경과일 0이라 안내 없음 (2026-11-30)."""
+        hours = listing_age_hours(sym)
+        if hours is None:
+            return []
+        _days = get_listing_days(sym)    # 1열 행·Newly Listed와 같은 정의 (D+ 숫자)
+        d1_min = StochRSI.RSI_PERIOD + StochRSI.STOCH_PERIOD + StochRSI.SMOOTH_K + StochRSI.SMOOTH_D + 2
+        if hours < 24:
+            bg, col, ttl = "#1A0A00", ORANGE, f"⚠ 상장 {int(hours)}시간 Ultra New — 데이터 부족"
+            valid, invalid = "✅ 유효: 에너지·VSS·Player·OI·FR", "❌ 제한: M4 준비·추세·4TF·Macro"
+        elif _days <= 7:
+            bg, col, ttl = "#1A0A00", ORANGE, f"⚠ D+{_days} Ultra New — 데이터 부족"
+            valid, invalid = "✅ 유효: 에너지·VSS·Player·OI·FR", "❌ 제한: M4 준비·추세·4TF·Macro"
+        elif _days <= 30:
+            bg, col, ttl = "#1A1400", YELLOW, f"⚠ D+{_days} New — 일부 분석 제한"
+            valid, invalid = "✅ 유효: 에너지·VSS·Player·OI·FR", "⚠ 주의: 4TF·Macro 부분 제한"
+        elif _days < d1_min:
+            bg, col, ttl = DARK_PANEL, DIM_TEXT, f"ℹ D+{_days} Recent — 1일봉 {d1_min}개 미만"
+            valid, invalid = "✅ 대부분 분석 유효", "ℹ 1D StochRSI·거시 1D 데이터 부족"
+        else:
+            return []
+        lines = [(ttl, col, ("Segoe UI", 8, "bold"), 6),
+                 (valid, "#7FBF7F", ("Segoe UI", 7), 8),
+                 (invalid, col, ("Segoe UI", 7), 8)]
+        # 라이프사이클 — 봉 지표·FR·OI 실제 값일 때만 (N7·N-1: Newly 채점과 같은 fr_ready)
+        _lc_res = None
+        if _days > 0:
+            _lc_res = lifecycle_summary(_days, ind) if fr_ready(sym) else None
+        if _lc_res:
+            _, _lc_lbl, _lc_col, _ = _lc_res
+            _h24p = ind.get("high_24h_pct", 0.0)
+            _dd = -_h24p / (100.0 + _h24p) * 100.0 if _h24p > -100.0 else 0.0   # 고점 대비 (가격 예고·종합분석과 같은 부호)
+            lines += [(_lc_lbl, _lc_col, ("Segoe UI", 8, "bold"), 6),
+                      (f"   24h {ind.get('price_change_pct', 0.0):+.1f}%  고점 대비 {_dd:+.1f}%  VSS {ind.get('vss', 1.0):.2f}",
+                       DIM_TEXT, ("Consolas", 7), 6)]
+        return [("box", bg, tuple(lines))]
+
+    def _tech_badges(self, sym: str, ind: dict, vss: float, atr: float, atr_ok: bool) -> list:
+        """Sort by 🎯 표시 — 지표 줄 아래 별도 줄 (기존: 같은 줄에 붙어 막대 폭이 줄마다 달라짐).
+        1열과 같이 데이터 준비 여부를 먼저 확인 (기존: 미준비·대상 아님에도 점수 표시)."""
+        mode, font = self._sort_mode, ("Segoe UI", 7, "bold")
+        if mode in ("Sharp rise", "Sharp decline"):
+            if not bars_ready(sym):
+                return [("label", f"🎯 {mode} VSS 점수 — 갱신 대상 밖·데이터 준비 중", DIM_TEXT, font, 10, (0, 1))]
+            raw = ind.get("vss", 1.0)
+            s = 2 if raw > 1.5 else 1 if raw > 1.2 else 0      # sharp_rise·decline_scorer와 같은 기준
+            return [("label", f"🎯 {mode} VSS 점수 +{s}/2 (1.2 초과 +1 · 1.5 초과 +2)",
+                     ACCENT_BLUE if s else DIM_TEXT, font, 10, (0, 1))]
+        if mode == "Volatility":
+            if not atr_ok:
+                return [("label", "🎯 Volatility 정렬 기준 — ATR 데이터 부족 (1열 '데이터 부족')", DIM_TEXT, font, 10, (0, 1))]
+            return [("label", f"🎯 Volatility 정렬 기준 — ATR {atr:.2f}% ({AtrPercent.label(atr)})",
+                     AtrPercent.color(atr), font, 10, (0, 1))]
+        if mode == "4TF Optimization":
+            # ATR은 점수 항목 아님(2026-11-16 제거) — 엔진 4TF 모드 G4 범위 안 여부만
+            _band4 = _ctx.engine_atr_band("4TF Optimization")
+            if _band4 is None:
+                return []
+            lo, hi = _band4
+            if not atr_ok:
+                # 엔진 G4는 ATR% 0(계산 불가)이면 건너뜀 (m4_entry: atr_pct > 0일 때만 판정)
+                return [("label", f"엔진 4TF ATR 범위 {lo:.2f}~{hi:.2f}% — ATR 데이터 부족 (엔진 G4 건너뜀)",
+                         DIM_TEXT, font, 10, (0, 1))]
+            ok = lo <= atr <= hi
+            return [("label", f"엔진 4TF ATR 범위 {lo:.2f}~{hi:.2f}% · ATR {atr:.2f}% {'✅' if ok else '❌'}",
+                     POSITIVE if ok else ORANGE, font, 10, (0, 1))]
+        if mode == "Newly Listed":
+            shown = self._nl_rows.get(sym) if hasattr(self, "_nl_rows") else None
+            if shown is None:
+                return [("label", "🎯 Newly Listed 대상 아님 — Volume Surge 점수 없음", DIM_TEXT, font, 10, (0, 1))]
+            res = self._calc_newlist_score(sym, shown)
+            if not res["ready"]:
+                return [("label", "🎯 Newly Listed Volume Surge — 채점 보류 (데이터 준비 중)", DIM_TEXT, font, 10, (0, 1))]
+            s = res["scores"]["surge"]
+            return [("label", f"🎯 Newly Listed Volume Surge +{s}점", ACCENT_BLUE if s > 0 else DIM_TEXT, font, 10, (0, 1))]
+        return []
+
+    # ─── 3열 기술 분석 탭 — EMA (1h) + 엔진 기준값 ──────────────────
+    @staticmethod
+    def _ema_fmt(v: float) -> str:
+        """EMA 표시 — 유효 숫자 5자리 (기존 fmt_price는 0.0001~1 가격이 소수 5자리 → 0.00021 세 값이 같게 보임)."""
+        if v <= 0:
+            return "—"
+        d = max(0, 4 - math.floor(math.log10(v)))
+        return f"{v:,.{d}f}"
+
     def _refresh_ema(self) -> None:
-        for w in self._ema_f.winfo_children():
-            w.destroy()
-
         sym = self._sel_var.get()
         ind = get_ind(sym)
-        align     = ind.get("align", "—")           # KeyError 방지
-        align_col = POSITIVE if align == "정배열" else (NEGATIVE if align == "역배열" else YELLOW)
-        align_icon= "✅" if align == "정배열" else ("❌" if align == "역배열" else "⚠️")
+        if not ind.get("_data_ready", True):
+            self._render_rows(self._ema_f, [("label", "EMA Trend (1h) — 데이터 준비 중", DIM_TEXT,
+                                             ("Segoe UI", 9, "bold"), 8, (0, 2))], "_ema_pool")
+            return
+        n1h = ind.get("_bars_1h", self._BARS_OK)
+        align = ind.get("align", "—")
+        if n1h < 20:
+            # EMAAlignment 20봉 미만 → '혼조'·세 값 = 현재가 (계산 불가) — 실제 혼조처럼 보이지 않게
+            head, head_col = f"  ⚠ 데이터 부족 (1h {n1h}봉 — 20봉 필요)", YELLOW
+        else:
+            icon = "✅" if align == "정배열" else ("❌" if align == "역배열" else "⚠")
+            head = f"  {icon} {align} (EMA5·10·20)"
+            head_col = POSITIVE if align == "정배열" else (NEGATIVE if align == "역배열" else YELLOW)
+        e5, e10, e20, e50 = (ind.get(k, 0.0) for k in ("e5", "e10", "e20", "e50"))
+        e50_txt = self._ema_fmt(e50) if n1h >= 50 else "부족(50봉)"
+        specs = [
+            self._row(self._seg("EMA Trend (1h)", DIM_TEXT, ("Segoe UI", 9, "bold")),
+                      self._seg(head, head_col, ("Segoe UI", 9, "bold")), padx=8, pady=(0, 2)),
+            ("label", f"EMA5 {self._ema_fmt(e5)} · EMA10 {self._ema_fmt(e10)} · EMA20 {self._ema_fmt(e20)}"
+                      f" · EMA50 {e50_txt}", DARK_TEXT, ("Consolas", 8), 8, (0, 2)),
+        ]
+        specs += self._engine_ref_specs(sym, ind, e5, e50, n1h)
+        self._render_rows(self._ema_f, specs, "_ema_pool")
 
-        # EMA Trend 타이틀 행
-        r0 = tk.Frame(self._ema_f, bg=DARK_PANEL)
-        r0.pack(fill="x", padx=8, pady=(0, 2))
-        tk.Label(r0, text="EMA Trend", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 9, "bold")).pack(side="left")
-        tk.Label(r0, text=f"  {align_icon} {align}",
-                 bg=DARK_PANEL, fg=align_col,
-                 font=("Segoe UI", 9, "bold")).pack(side="left")
-
-        # EMA 수치 (3개 한 줄 가운데 정렬)
-        ema_txt = (f"EMA5: {fmt_price(ind.get('e5', 0.0))}"
-                   f"   EMA10: {fmt_price(ind.get('e10', 0.0))}"
-                   f"   EMA20: {fmt_price(ind.get('e20', 0.0))}")
-        tk.Label(self._ema_f, text=ema_txt,
-                 bg=DARK_PANEL, fg=DARK_TEXT,
-                 font=("Consolas", 9),
-                 justify="center").pack(fill="x", padx=4, pady=(0, 2))
-
-        # Trend 정보는 분봉 버튼에 통합됨 (_refresh_tf_buttons 참조)
+    def _engine_ref_specs(self, sym: str, ind: dict, e5: float, e50: float, n1h: int) -> list:
+        """엔진 기준값 — 이 탭의 지표와 엔진 진입 조건이 다른 부분 (2026-11-30 E1·경미):
+        G_ema = EMA5 vs EMA50 (정배열 EMA5>10>20과 다름, Sharp rise·decline 모드) · G2 = 15m RSI · G5 = 1m 거래량 배수."""
+        mode = self._sort_mode
+        gates = engine_gates(sym, mode, ind)
+        font = ("Consolas", 7)
+        if gates is None:
+            return [("label", f"엔진 기준 · {mode}는 엔진 모드 아님", DIM_TEXT, font, 8, (0, 2))]
+        if not gates.get("macro_ema"):
+            ema_txt, ema_col = f"엔진 G_ema (EMA5 vs EMA50): {mode} 모드 미적용", DIM_TEXT
+        elif e5 <= 0 or e50 <= 0:
+            ema_txt, ema_col = "엔진 G_ema (EMA5 vs EMA50): EMA 값 없음 — 엔진 판정 건너뜀", DIM_TEXT
+        else:
+            if e5 > e50:
+                res, ema_col = "EMA5 > EMA50 → 롱 통과 · 숏 차단", POSITIVE
+            elif e5 < e50:
+                res, ema_col = "EMA5 < EMA50 → 숏 통과 · 롱 차단", NEGATIVE
+            else:
+                res, ema_col = "EMA5 = EMA50 → 롱·숏 모두 차단", ORANGE
+            ema_txt = f"엔진 G_ema (EMA5 vs EMA50, {mode}): {res}"
+            if n1h < 50:
+                ema_txt += " · EMA50 부족 → 엔진은 현재가로 비교"
+        rsi_txt = (f"15m RSI {gates['rsi15']:.1f} (G2 롱 ≥50·숏 ≤50)" if gates.get("rsi15_ready")
+                   else "15m RSI 데이터 부족 → 엔진 50 (G2 양쪽 통과)")
+        vm = gates.get("volume_mult")
+        vol_txt = f"1m 거래량 ×{ind.get('volume_ratio', 1.0):.2f} (G5 {'≥' + format(vm, '.1f') if vm else '미적용'})"
+        return [("label", ema_txt, ema_col, font, 8, (0, 1)),
+                ("label", f"엔진 기준값: {rsi_txt} · {vol_txt}", DIM_TEXT, font, 8, (0, 2))]
 
     # ─── Col 3: 파생 분석 패널 갱신 ──────────────────────────
     def _refresh_deriv(self) -> None:
@@ -374,9 +380,10 @@ class _Col3Mixin:
         lr      = ind.get("long_ratio",   50.0)
         liq_l   = ind.get("liq_long_pct", -1.5)
         liq_s   = ind.get("liq_short_pct", 1.5)
-        rec_lev = ind.get("rec_leverage",   10)
+        fr_lev, fr_lev_src = self._cost_leverage(sym, ind)
+        fr_h    = funding_interval_hours(sym)
         sr      = 100.0 - lr
-        fra     = FundingRatePanel.from_rate(fr, rec_lev)
+        fra     = FundingRatePanel.from_rate(fr, fr_lev, fr_h)
         lsa     = LongShortPanel.from_pct(lr)
 
         def div():
@@ -396,7 +403,7 @@ class _Col3Mixin:
                  font=("Consolas", 9, "bold")).pack(side="left", padx=(3, 0))
         tk.Label(fr_row, text=f"  {fr_icon}", bg=DARK_PANEL, fg=fr_col,
                  font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(fr_row, text=f"{rec_lev}배/일 {daily:.2f}%", bg=DARK_PANEL, fg=DIM_TEXT,
+        tk.Label(fr_row, text=f"{fr_lev_src} {fr_lev}배·{fr_h}h 정산 하루 {daily:.2f}%", bg=DARK_PANEL, fg=DIM_TEXT,
                  font=("Segoe UI", 7)).pack(side="right")
         if self._sort_mode == "Newly Listed":
             _s_fr_nl = self._calc_newlist_score(sym)["scores"]["funding"]
@@ -467,7 +474,7 @@ class _Col3Mixin:
 
         # ── ③ 롱/숏 비율 — 압축 ────────────────────────────────
         lr_col = ORANGE if lr > 80 else (POSITIVE if lr > 55 else (NEGATIVE if lr < 30 else ACCENT_BLUE))
-        warn   = "  ⚠️" if lsa.warning else ""
+        warn   = "  ⚠" if lsa.warning else ""
 
         ls_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
         ls_row.pack(fill="x", padx=8, pady=(4, 1))
@@ -531,7 +538,7 @@ class _Col3Mixin:
         ]:
             warn_col = (NEGATIVE if ratio < 0.20 else
                         (ORANGE   if ratio < 0.40 else DIM_TEXT))
-            full_txt = pct_txt + (" ⚠️" if ratio < 0.20 else "")
+            full_txt = pct_txt + (" ⚠" if ratio < 0.20 else "")
             fill_col = (NEGATIVE if ratio < 0.20 else
                         (ORANGE   if ratio < 0.40 else "#1A2A1A"))
 
@@ -553,422 +560,198 @@ class _Col3Mixin:
                     cv.create_rectangle(0, 2, filled, 6, fill=fc, outline="")
             cv_lq.bind("<Configure>", _draw_lq); cv_lq.after(15, _draw_lq)
 
-    # ─── Col 1 하단: 종합 분석 갱신 ──────────────────────────
+    # ─── 3열 종합 분석 갱신 ──────────────────────────────────
+    # 줄 목록(spec)을 만든 뒤 _render_verdict_rows가 그린다 — 같은 모양의 줄은 위젯을 다시 만들지 않고 글자·색만 바꿈
+    # (2026-11-29: 기존 매번 31~64개 위젯 삭제·재생성, 4TF 1회 약 0.095초).
+    # 줄 순서: 가격 예고 → 엔진 판단·권장 레버리지(핵심, 잘리지 않게 위로) → Sort by 선정 근거 → 기술·파생 요약 → Newly 분석
+    # (기존 권장 레버리지가 맨 아래라 경고·Newly 줄이 붙으면 영역(약 355px) 밖으로 잘림, 2026-11-29 B1).
     def _refresh_verdict(self) -> None:
         if self._verdict_f is None:
             return
-        for w in self._verdict_f.winfo_children():
-            w.destroy()
+        sym = self._sel_var.get()
+        ind = get_ind(sym)
+        specs = self._forecast_specs(sym)
+        if not ind.get("_data_ready", True):
+            # 데이터 준비 전(_simple_ind·_default_ind) — 기본값(RSI 50·ATR 2.0·청산 ±2% 등)을 측정값처럼 쓰지 않음 (B3)
+            specs.append(("label", "⚠ 데이터 준비 중 — 상세 갱신 후 엔진 판단·권장 레버리지·분석 표시",
+                          ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2)))
+            self._render_verdict_rows(specs)
+            return
+        specs += self._engine_specs(sym, ind)
+        specs += self._mode_context_specs(sym, ind)
+        specs += self._summary_specs(sym, ind)
+        specs += self._newly_specs(sym, ind)
+        self._render_verdict_rows(specs)
 
-        sym     = self._sel_var.get()
-        ind     = get_ind(sym)
-        phase, _= self._get_phase_for_sym(sym)
-        long_r  = self._calc_energy(ind)
-        rec_lev = ind.get("rec_leverage", 10)
-        fr      = ind.get("funding_rate", 0.0)
-        oi      = ind.get("oi_change", 0.0)
-        lr      = ind.get("long_ratio", 50.0)
+    # ── 줄 그리기 (위젯 재사용) ──────────────────────────────
+    @staticmethod
+    def _verdict_shape(spec: tuple) -> tuple:
+        """위젯 모양 — 같으면 글자·색만 바꿔 재사용."""
+        kind = spec[0]
+        if kind == "row":
+            return ("row", spec[1], spec[2], tuple((s[2], s[3], tuple(sorted(s[4].items()))) for s in spec[3]))
+        if kind == "label":
+            return ("label", spec[3], spec[4], spec[5])
+        if kind == "sep":
+            return spec
+        if kind == "bar":
+            return ("bar",)
+        if kind == "box":
+            return ("box", spec[1], tuple((ln[2], ln[3]) for ln in spec[2]))
+        return ("lev",)
 
-        self._render_forecast(sym)
+    def _render_verdict_rows(self, specs: list) -> None:
+        self._render_rows(self._verdict_f, specs, "_vd_pool")
 
-        lines = []
-        # 기술 요약 — TechnicalVerdictPanel 위임
-        tv = TechnicalVerdictPanel.analyze(
-            rsi_1h    = ind.get("rsi", 50.0),
-            bpr       = ind.get("bpr", 0.0),
-            ema_align = ind.get("align", ""),
-        )
-        lines.append((tv.prefix, tv.summary, tv.suffix, tv.color))
-        # 파생 요약/주의/위험 — DerivativeVerdictPanel 위임
-        # Player 태그 — 에너지 패널·1열과 같은 결과 (data_manager.get_player 단일 정의, 표시용 상위 4개)
-        _det = get_player(sym)
-        player_tags = [(t.tag_text, t.tag_color, t.strength_pct) for t in _det.tags] if _det else []
-        dvr = DerivativeVerdictPanel.analyze(
-            oi_change_pct = oi,
-            player_tags   = player_tags,
-            fr_pct        = fr,
-            long_pct      = lr,
-            rec_leverage  = rec_lev,
-        )
-        lines.append((dvr.derivative_line.prefix, dvr.derivative_line.summary,
-                      dvr.derivative_line.suffix, dvr.derivative_line.color))
-        for w in dvr.warning_lines + dvr.risk_lines:
-            lines.append((w.prefix, w.summary, w.suffix, w.color))
+    def _render_rows(self, f: tk.Frame, specs: list, pool_attr: str) -> None:
+        """줄 목록(spec)을 프레임에 그림 — 같은 모양의 줄은 위젯 재사용(글자·색·막대만 갱신), 모양이 바뀐 지점부터 다시 만듦.
+        3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool) 공용 (2026-11-29·30)."""
+        pool = getattr(self, pool_attr, None)
+        if not pool or not pool[0][1].winfo_exists():
+            # 처음·분석 패널 초기화(안내 문구) 뒤 — 프레임을 비우고 새로 시작
+            for w in f.winfo_children():
+                w.destroy()
+            pool = []
+        for i, spec in enumerate(specs):
+            shape = self._verdict_shape(spec)
+            if i < len(pool) and pool[i][0] == shape:
+                self._update_verdict_row(pool[i], spec)
+                continue
+            for e in pool[i:]:                       # 모양이 바뀐 지점부터 다시 만듦 (pack 순서 유지)
+                e[1].destroy()
+            del pool[i:]
+            pool.append(self._create_row(f, spec, shape))
+        for e in pool[len(specs):]:
+            e[1].destroy()
+        del pool[len(specs):]
+        setattr(self, pool_attr, pool)
 
-        # ── Sort by="24h Ticker" 선정 근거 (24h 변동률 + 전체 순위) ──
-        if self._sort_mode == "24h Ticker":
-            _row = get_row(sym)   # 24h 목록은 거래량 상위 200 밖 종목 포함
-            if _row is not None:
-                # 1열에 표시된 순위 우선 (분석 중 1열은 멈춰 있음 — 1열 # 칸과 같은 숫자), 1열에 없으면 실시간 순위
-                _rank = next((i + 1 for i, (_, s) in enumerate(getattr(self, "_row_frames", [])) if s == sym), None)
-                if _rank is None:
-                    _sorted = self._get_sorted_ranking()
-                    _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
-                ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-                tk.Label(ctx_f, text="🎯 24h 변동률 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                tk.Label(ctx_f, text=_row[4], bg=DARK_PANEL, fg=_row[5],
-                         font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-                if _rank is not None:
-                    tk.Label(ctx_f, text=f"  (전체 {_rank}위)", bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Segoe UI", 8), anchor="w").pack(side="left")
-                tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                    fill="x", padx=10, pady=(2, 2))
+    def _create_row(self, f: tk.Frame, spec: tuple, shape: tuple) -> list:
+        kind = spec[0]
+        if kind == "sep":
+            _, col, padx, pady = spec
+            w = tk.Frame(f, bg=col, height=1)
+            w.pack(fill="x", padx=padx, pady=pady)
+            return [shape, w, []]
+        if kind == "label":
+            _, text, fg, font, padx, pady = spec
+            w = tk.Label(f, text=text, bg=DARK_PANEL, fg=fg, font=font, anchor="w")
+            w.pack(fill="x", padx=padx, pady=pady)
+            return [shape, w, [w]]
+        if kind == "row":
+            _, padx, pady, segs = spec
+            w = tk.Frame(f, bg=DARK_PANEL)
+            w.pack(fill="x", padx=padx, pady=pady)
+            labels = []
+            for text, fg, font, side, kw in segs:
+                kw = dict(kw)
+                pad = kw.pop("padx", 0)
+                lb = tk.Label(w, text=text, bg=kw.pop("bg", DARK_PANEL), fg=fg, font=font, **kw)
+                lb.pack(side=side, padx=pad)
+                labels.append(lb)
+            return [shape, w, labels]
+        if kind == "bar":
+            # 지표 막대 줄 — 이름(고정 폭) · 비례 막대(남은 폭) · 값·문구(고정 폭). 배지는 별도 줄 → 막대 폭이 모든 줄에서 같음
+            _, name, ratio, col, vtext, vcol = spec
+            w = tk.Frame(f, bg=DARK_PANEL)
+            w.pack(fill="x", padx=8, pady=2)
+            l1 = tk.Label(w, text=name, bg=DARK_PANEL, fg=DIM_TEXT, font=("Segoe UI", 9, "bold"), width=8, anchor="w")
+            l1.pack(side="left")
+            cv = tk.Canvas(w, bg="#1A1A1A", height=10, width=120, highlightthickness=0)
+            cv.pack(side="left", fill="x", expand=True, padx=(2, 4))
+            l2 = tk.Label(w, text=vtext, bg=DARK_PANEL, fg=vcol, font=("Segoe UI", 9), width=19, anchor="w")
+            l2.pack(side="left")
+            entry = [shape, w, [l1, l2], cv, (ratio, col)]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_ind_bar(en))
+            return entry
+        if kind == "box":
+            # 색 배경 안내 상자 (신규 상장 등) — 줄마다 글자·색·글꼴
+            _, bg, lines = spec
+            w = tk.Frame(f, bg=bg, pady=4)
+            w.pack(fill="x", padx=6, pady=(2, 4))
+            labels = []
+            for text, fg, font, padx in lines:
+                lb = tk.Label(w, text=text, bg=bg, fg=fg, font=font, anchor="w")
+                lb.pack(fill="x", padx=padx)
+                labels.append(lb)
+            return [shape, w, labels]
+        # 권장 레버리지 줄 — 글자 2개(권장·엔진 설정) + 안전 구간 막대
+        _, text, eng_text, eng_col, safe = spec
+        w = tk.Frame(f, bg=DARK_PANEL)
+        w.pack(fill="x", padx=10, pady=(2, 3))
+        l1 = tk.Label(w, text=text, bg=DARK_PANEL, fg=DARK_TEXT, font=("Segoe UI", 8, "bold"), anchor="w")
+        l1.pack(side="left")
+        l2 = tk.Label(w, text=eng_text, bg=DARK_PANEL, fg=eng_col, font=("Segoe UI", 8), anchor="w")
+        l2.pack(side="left")
+        cv = tk.Canvas(w, bg="#1A1A1A", height=12, highlightthickness=0)
+        cv.pack(side="left", fill="x", expand=True, padx=(12, 12))
+        entry = [shape, w, [l1, l2], cv, safe]
+        cv.bind("<Configure>", lambda e, en=entry: self._draw_lev_bar(en))
+        return entry
 
-        # ── Sort by="Sharp rise" 선정 근거 (5요소 점수 breakdown + 전체 순위) ──
-        elif self._sort_mode == "Sharp rise":
-            res = self._calc_rise_score(sym)
-            ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-            ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-            if not res["ready"]:
-                # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음 (2026-11-16)
-                tk.Label(ctx_f, text="⚠ Sharp rise 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            elif not res["qualified"]:
-                tk.Label(ctx_f, text=f"⚠ Sharp rise 자격 미달 (SR {res['sr']:.0f}%<50% & FR 미달) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
-                tk.Label(ctx_f, text="🎯 Sharp rise 선정 근거 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                # 자격은 있으나 목록에 없음(4점 미만·20위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시 (2026-11-16)
-                _rank_txt = f"전체 {_rank}위" if _rank is not None else "목록 밖 (4점 미만·20위 밖)"
-                tk.Label(ctx_f, text=f"{_rank_txt} · 총 {res['total']}/{res['max']}점",
-                         bg=DARK_PANEL, fg=DARK_TEXT,
-                         font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-                sc = res["scores"]
-                detail_lines = [
-                    (f"숏쏠림 {res['sr']:.0f}%(+{sc['sr']})  "
-                     f"FR {res['fr']:+.3f}%(+{sc['fr']})"),
-                    (f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  "
-                     f"VSS {res['vss']:.2f}(+{sc['vss']})  "
-                     f"Player{'✅' if res['has_rise_tag'] else '—'}(+{sc['player']})"),
-                ]
-                for dtxt in detail_lines:
-                    drow = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                    drow.pack(fill="x", padx=10, pady=(0, 1))
-                    tk.Label(drow, text=dtxt, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Consolas", 8), anchor="w").pack(side="left")
-            tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                fill="x", padx=10, pady=(2, 2))
+    def _update_verdict_row(self, entry: list, spec: tuple) -> None:
+        kind = spec[0]
+        if kind == "label":
+            entry[2][0].configure(text=spec[1], fg=spec[2])
+        elif kind == "row":
+            for lb, seg in zip(entry[2], spec[3]):
+                lb.configure(text=seg[0], fg=seg[1])
+        elif kind == "bar":
+            entry[2][0].configure(text=spec[1])
+            entry[2][1].configure(text=spec[4], fg=spec[5])
+            entry[4] = (spec[2], spec[3])
+            self._draw_ind_bar(entry)
+        elif kind == "box":
+            for lb, ln in zip(entry[2], spec[2]):
+                lb.configure(text=ln[0], fg=ln[1])
+        elif kind == "lev":
+            entry[2][0].configure(text=spec[1])
+            entry[2][1].configure(text=spec[2], fg=spec[3])
+            entry[4] = spec[4]
+            self._draw_lev_bar(entry)
 
-        # ── Sort by="Sharp decline" 선정 근거 (5요소 점수 breakdown + 전체 순위) ──
-        elif self._sort_mode == "Sharp decline":
-            res = self._calc_decline_score(sym)
-            ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-            ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-            if not res["ready"]:
-                # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음 (2026-11-16)
-                tk.Label(ctx_f, text="⚠ Sharp decline 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            elif not res["qualified"]:
-                # 미달 조건만 표시 (롱 50% 미만 / FR 음수)
-                _why = (f"롱쏠림 {res['lr']:.0f}% < 50%" if res["lr"] < 50.0 else f"FR {res['fr']:+.3f}% 음수")
-                tk.Label(ctx_f, text=f"⚠ Sharp decline 자격 미달 ({_why}) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
-                tk.Label(ctx_f, text="🎯 Sharp decline 선정 근거 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                # 자격은 있으나 목록에 없음(4점 미만·30위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시 (2026-11-16)
-                _rank_txt = f"전체 {_rank}위" if _rank is not None else "목록 밖 (4점 미만·30위 밖)"
-                tk.Label(ctx_f, text=f"{_rank_txt} · 총 {res['total']}/{res['max']}점",
-                         bg=DARK_PANEL, fg=DARK_TEXT,
-                         font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-                sc = res["scores"]
-                detail_lines = [
-                    (f"롱쏠림 {res['lr']:.0f}%(+{sc['lr']})  "
-                     f"FR {res['fr']:+.3f}%(+{sc['fr']})"),
-                    (f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  "
-                     f"VSS {res['vss']:.2f}(+{sc['vss']})  "
-                     f"Player{'✅' if res['has_decline_tag'] else '—'}(+{sc['player']})"),
-                ]
-                for dtxt in detail_lines:
-                    drow = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                    drow.pack(fill="x", padx=10, pady=(0, 1))
-                    tk.Label(drow, text=dtxt, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Consolas", 8), anchor="w").pack(side="left")
-            tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                fill="x", padx=10, pady=(2, 2))
+    @staticmethod
+    def _draw_ind_bar(entry: list) -> None:
+        """지표 비례 막대 (0~1)."""
+        cv, (ratio, col) = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 2:
+            return
+        cv.create_rectangle(0, 0, w, 10, fill="#1A1A1A", outline="")
+        filled = int(w * min(max(ratio, 0.0), 1.0))
+        if filled > 0:
+            cv.create_rectangle(0, 1, filled, 9, fill=col, outline="")
 
-        # ── Sort by="Volatility" 선정 근거 (ATR% + 변동성 등급 + 엔진 ATR 범위 + 전체 순위) ──
-        elif self._sort_mode == "Volatility":
-            _row = next((d for d in _live_ranking() if d[0] == sym), None)
-            if _row is not None:
-                ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-                if not bars_ready(sym):
-                    # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값 ATR이라 표시하지 않음 (V6)
-                    tk.Label(ctx_f, text="⚠ Volatility 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석",
-                             bg=DARK_PANEL, fg=ORANGE,
-                             font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                elif not ind.get("_atr_ready"):
-                    tk.Label(ctx_f, text="⚠ Volatility ATR 데이터 부족 (1h 봉 15개 미만·조회 실패)",
-                             bg=DARK_PANEL, fg=ORANGE,
-                             font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                else:
-                    _sorted = self._get_sorted_ranking()
-                    _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
-                    _atr = ind.get("atr", 2.0)
-                    tk.Label(ctx_f, text="🎯 Volatility 선정 근거 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                             font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                    tk.Label(ctx_f, text=f"ATR {_atr:.2f}% ({AtrPercent.label(_atr)})",   # 소수 2자리 (V5)
-                             bg=DARK_PANEL, fg=AtrPercent.color(_atr),
-                             font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-                    # 목록 밖(100위 밖·블랙리스트) → 순위 대신 목록 밖 표시 (V6)
-                    _rank_txt = f"  (전체 {_rank}위)" if _rank is not None else "  (목록 밖 — 100위 밖)"
-                    tk.Label(ctx_f, text=_rank_txt, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Segoe UI", 8), anchor="w").pack(side="left")
-                    # 엔진 Volatility 모드 G4 ATR% 허용 범위 — 1열 '엔진 ATR 범위' 열과 같은 판정 (진입 보장 아님)
-                    _band = _ctx.engine_atr_band("Volatility")
-                    if _band is not None:
-                        _lo, _hi = _band
-                        if _atr > _hi:
-                            _btxt, _bcol = f"▲ 엔진 ATR 범위 초과 (>{_hi:.1f}%) — 진입 차단", ORANGE
-                        elif _atr < _lo:
-                            _btxt, _bcol = f"▼ 엔진 ATR 범위 미만 (<{_lo:.2f}%) — 진입 차단", DIM_TEXT
-                        else:
-                            _btxt, _bcol = f"✓ 엔진 ATR 범위 안 ({_lo:.2f}~{_hi:.1f}%) — 다른 진입 조건은 별도", POSITIVE
-                        brow = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                        brow.pack(fill="x", padx=10, pady=(0, 1))
-                        tk.Label(brow, text=_btxt, bg=DARK_PANEL, fg=_bcol,
-                                 font=("Consolas", 8), anchor="w").pack(side="left")
-                tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                    fill="x", padx=10, pady=(2, 2))
+    @staticmethod
+    def _draw_lev_bar(entry: list) -> None:
+        """권장 레버리지 막대 — 권장 이하 초록 · 2배까지 노랑 · 그 위 빨강 (50배 기준 폭)."""
+        cv, safe = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 4:
+            return
+        safe_px = int(w * min(safe / 50, 1.0))
+        warn_px = int(w * min(safe * 2 / 50, 1.0))
+        cv.create_rectangle(0,       1, safe_px, 11, fill=POSITIVE, outline="")
+        cv.create_rectangle(safe_px, 1, warn_px, 11, fill=YELLOW,   outline="")
+        cv.create_rectangle(warn_px, 1, w,       11, fill=NEGATIVE,  outline="")
+        cv.create_text(w // 2, 6, text=f"{safe}배", fill=DARK_TEXT, font=("Segoe UI", 7, "bold"))
 
-        # ── Sort by="4TF Optimization" 선정 근거 (6항목 체크리스트 + 전체 순위 + 엔진 4TF 기본 조건) ──
-        elif self._sort_mode == "4TF Optimization":
-            res = self._calc_4tf_score(sym)
-            ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-            ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-            if not res["ready"]:
-                # T8: 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음
-                tk.Label(ctx_f, text="⚠ 4TF Optimization 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
-                sc = res["scores"]
-                tk.Label(ctx_f, text="🎯 4TF Optimization 선정 근거 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                # T8: 목록 밖(4점 미만·일일 중립·50위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시
-                _rank_txt = f"전체 {_rank}위" if _rank is not None else "목록 밖 (4점 미만·일일 중립·50위 밖)"
-                tk.Label(ctx_f, text=f"{_rank_txt} · 총 {res['total']}/{res['max']}점",
-                         bg=DARK_PANEL, fg=DARK_TEXT,
-                         font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
+    @staticmethod
+    def _seg(text: str, fg: str, font: tuple, side: str = "left", **kw) -> tuple:
+        return (text, fg, font, side, kw)
 
-                # 일일 추세(1h·4h·1d 같은 방향 2개 이상) = 기준 방향, 단기 추세(1m~15m 3개 이상) 참고
-                tk.Label(self._verdict_f,
-                         text=f"일일 추세 {trend_text(res['daily'])}  ·  단기 추세 {trend_text(res['short'])}",
-                         bg=DARK_PANEL, fg=DARK_TEXT,
-                         font=("Consolas", 8, "bold"), anchor="w").pack(fill="x", padx=10, pady=(0, 1))
-                if res["base_dir"] is None:
-                    tk.Label(self._verdict_f,
-                             text="⚠ 일일 추세 중립 (1h·4h·1d 같은 방향 2개 미만) — 목록 제외, 단기일치·1m진입·일일강도·추세쏠림 0점",
-                             bg=DARK_PANEL, fg=ORANGE,
-                             font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=10, pady=(0, 1))
+    def _row(self, *segs, padx: int = 10, pady=(0, 1)) -> tuple:
+        return ("row", padx, pady, tuple(segs))
 
-                detail_lines = [
-                    (f"단기일치 {sc['align']}/4(+{sc['align']})  "
-                     f"1m진입{'✅' if sc['entry'] else '—'}(+{sc['entry']})  "
-                     f"일일강도 {sc['macro']}/2(+{sc['macro']})"),
-                    (f"거래량Top10{'✅' if sc['volume'] else '—'}(+{sc['volume']}, rank {res['vol_rank']})  "
-                     f"OI 1h {res['oi']:+.1f}%{'✅' if sc['oi'] else '—'}(+{sc['oi']})  "
-                     f"추세쏠림{'✅' if sc['balance'] else '—'}(+{sc['balance']})"),
-                ]
-                for dtxt in detail_lines:
-                    drow = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                    drow.pack(fill="x", padx=10, pady=(0, 1))
-                    tk.Label(drow, text=dtxt, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Consolas", 8), anchor="w").pack(side="left")
-
-                # 엔진 4TF 모드 기본 조건 (G4 ATR 범위 · G_K 5분 K) — 점수 아님, 배정 전 확인용 (다른 진입 조건은 별도)
-                _band4 = _ctx.engine_atr_band("4TF Optimization")
-                _kg = _ctx.engine_k_gate("4TF Optimization")
-                if _band4 is not None and _kg is not None:
-                    _atr4 = res["atr"]
-                    _atr_ok = _band4[0] <= _atr4 <= _band4[1]
-                    _k5 = ind.get("tf5", {}).get("k", 50.0)
-                    if res["base_dir"] == "▲":
-                        _k_ok, _k_rule = _k5 <= _kg[0], f"롱 ≤{_kg[0]:.0f}"
-                    elif res["base_dir"] == "▼":
-                        _k_ok, _k_rule = _k5 >= _kg[1], f"숏 ≥{_kg[1]:.0f}"
-                    else:
-                        _k_ok, _k_rule = False, "방향 중립"
-                    _eng_ok = _atr_ok and _k_ok
-                    tk.Label(self._verdict_f,
-                             text=(f"엔진 4TF 기본 조건: ATR {_atr4:.2f}% ({_band4[0]:.2f}~{_band4[1]:.1f}) "
-                                   f"{'✅' if _atr_ok else '❌'} · 5분 K {_k5:.0f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
-                                   f" — 다른 진입 조건 별도"),
-                             bg=DARK_PANEL, fg=POSITIVE if _eng_ok else ORANGE,
-                             font=("Consolas", 8), anchor="w").pack(fill="x", padx=10, pady=(0, 1))
-            tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                fill="x", padx=10, pady=(2, 2))
-
-        # ── Sort by="Newly Listed" 선정 근거 (4요소 점수 + 연령가중 + 전체 순위) ──
-        elif self._sort_mode == "Newly Listed":
-            # 1열에 표시한 같은 행(상장 경과일·24h 등락률)으로 계산 → 점수·순위 1열과 일치
-            _nl_shown = self._nl_rows.get(sym)
-            res = self._calc_newlist_score(sym, _nl_shown) if _nl_shown is not None else None
-            ctx_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-            ctx_f.pack(fill="x", padx=10, pady=(2, 1))
-            if res is None:
-                tk.Label(ctx_f,
-                         text="⚠ Newly Listed 대상 아님 (1열 목록 밖 — 상장 30일 초과·미상·주식/ETF·자격 미달 또는 상위 30위 밖)",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            elif not res["ready"]:
-                # N6: 봉 지표 미준비(갱신 대상 밖·데이터 준비 중) — 기본값을 측정값처럼 표시하지 않음
-                tk.Label(ctx_f, text="⚠ Newly Listed 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석",
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            elif not res["qualified"]:
-                tk.Label(ctx_f,
-                         text=(f"⚠ Newly Listed 자격 미달 "
-                               f"(VSS {res['vss']:.2f}<1.2 & OI 1h {res['oi']:+.1f}%<3%) — 참고용 분석"),
-                         bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            else:
-                _rank = list(self._nl_rows).index(sym) + 1   # 1열 표시 순위
-                tk.Label(ctx_f, text="🎯 Newly Listed 선정 근거 ", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-                tk.Label(ctx_f, text=f"전체 {_rank}위 · 총 {res['total']}/{res['max']}점 × 연령가중 {res['age_weight']:.1f} = {res['weighted']:.1f}점",
-                         bg=DARK_PANEL, fg=DARK_TEXT,
-                         font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-                sc = res["scores"]
-                detail_lines = [
-                    (f"Volume Surge VSS {res['vss']:.2f}(+{sc['surge']})  "
-                     f"OI 1h Momentum {res['oi']:+.1f}%(+{sc['oi']})"),
-                    (f"Price Velocity 24h {res['chg']:+.2f}%(+{sc['velocity']})  "
-                     f"FR 숏 쏠림 {res['fr']:+.3f}%(+{sc['funding']})"),
-                ]
-                for dtxt in detail_lines:
-                    drow = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                    drow.pack(fill="x", padx=10, pady=(0, 1))
-                    tk.Label(drow, text=dtxt, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Consolas", 8), anchor="w").pack(side="left")
-            tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-                fill="x", padx=10, pady=(2, 2))
-
-        for prefix, mid, suffix, col in lines:
-            row_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-            row_f.pack(fill="x", padx=10, pady=1)
-            tk.Label(row_f, text=prefix, bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 8, "bold"), width=4, anchor="w").pack(side="left")
-            tk.Label(row_f, text=mid, bg=DARK_PANEL, fg=DARK_TEXT,
-                     font=("Segoe UI", 8), anchor="w").pack(side="left")
-            tk.Label(row_f, text=f"  {suffix}", bg=DARK_PANEL, fg=col,
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-
-        # ── Newly Listed 전용 분석 블록 ───────────────────────────
-        _nl_days = get_listing_days(sym)   # 1열 행·Newly Listed와 같은 정의 (거래량 상위 200 밖 포함)
-        if _nl_days > 0 and fr_ready(sym):     # N7·N-1: 갱신 대상 밖 기본값·옛 OI로 생애주기 판정하지 않음 (Newly 채점과 같은 기준)
-            _lc_res = lifecycle_summary(_nl_days, ind)
-            if _lc_res:
-                _lc_stage, _lc_lbl, _lc_col, _lc_strat = _lc_res
-                _pchg = ind.get("price_change_pct", 0.0)
-                _h24p = ind.get("high_24h_pct",     0.0)
-                _vss  = ind.get("vss",              1.0)
-                _dv   = _nl_days
-                # 헤더
-                tk.Frame(self._verdict_f, bg="#333333", height=1).pack(
-                    fill="x", padx=10, pady=(4, 2))
-                hdr_f = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                hdr_f.pack(fill="x", padx=10, pady=(0, 2))
-                tk.Label(hdr_f, text="★ Newly Listed 분석",
-                         bg=DARK_PANEL, fg=ACCENT_BLUE,
-                         font=("Segoe UI", 8, "bold")).pack(side="left")
-                tk.Label(hdr_f, text=f" D+{_dv} ",
-                         bg=NEW_BG, fg=NEW_FG,
-                         font=("Segoe UI", 7, "bold"), padx=3).pack(side="right")
-                # 분석 4줄
-                nl_lines = [
-                    ("단계", _lc_lbl,                                       _lc_col),
-                    ("24h",  f"변화 {_pchg:+.1f}%  고점차 {_h24p:+.1f}%", DIM_TEXT),
-                    ("거래", f"VSS {_vss:.1f}  OI {oi:+.1f}%",             DIM_TEXT),
-                    ("전략", _lc_strat,                                      ACCENT_BLUE),
-                ]
-                for pfx, txt, col2 in nl_lines:
-                    r = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-                    r.pack(fill="x", padx=10, pady=1)
-                    tk.Label(r, text=pfx, bg=DARK_PANEL, fg=DIM_TEXT,
-                             font=("Segoe UI", 8, "bold"), width=4,
-                             anchor="w").pack(side="left")
-                    tk.Label(r, text=txt, bg=DARK_PANEL, fg=col2,
-                             font=("Segoe UI", 8), anchor="w").pack(side="left")
-
-        # ── 하단: 롱·숏 양방향 엔진 판단 ─────────────────────────
-        tk.Frame(self._verdict_f, bg="#333333", height=1).pack(
-            fill="x", padx=10, pady=(4, 2))
-
-        l_s, l_c, s_s, s_c = self._engine_status(phase, long_r)
-        long_ret, short_ret = self._calc_both_returns(ind)
-
-        # 수익 색상: 엔진 상태에 연동 (부적합→DIM, 경고→YELLOW, 진입→원색)
-        long_ret_col  = POSITIVE  if "✅" in l_s else (YELLOW if "⚠️" in l_s else DIM_TEXT)
-        short_ret_col = NEGATIVE  if "✅" in s_s else (ORANGE if "⚠️" in s_s else DIM_TEXT)
-
-        # 롱 엔진 행
-        long_row = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-        long_row.pack(fill="x", padx=10, pady=(2, 1))
-        tk.Label(long_row, text="▲ 롱", bg=DARK_PANEL, fg=POSITIVE,
-                 font=("Segoe UI", 9, "bold"), width=5, anchor="w").pack(side="left")
-        tk.Label(long_row, text=l_s, bg=DARK_PANEL, fg=l_c,
-                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(2, 6))
-        tk.Label(long_row, text=long_ret, bg=DARK_PANEL, fg=long_ret_col,
-                 font=("Consolas", 8)).pack(side="right")
-
-        # 숏 엔진 행
-        short_row = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-        short_row.pack(fill="x", padx=10, pady=(1, 3))
-        tk.Label(short_row, text="▼ 숏", bg=DARK_PANEL, fg=NEGATIVE,
-                 font=("Segoe UI", 9, "bold"), width=5, anchor="w").pack(side="left")
-        tk.Label(short_row, text=s_s, bg=DARK_PANEL, fg=s_c,
-                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(2, 6))
-        tk.Label(short_row, text=short_ret, bg=DARK_PANEL, fg=short_ret_col,
-                 font=("Consolas", 8)).pack(side="right")
-
-        # 권장 레버리지 (1행: 텍스트 좌 + 바 우)
-        tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(
-            fill="x", padx=10, pady=(1, 2))
-        lev_row = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-        lev_row.pack(fill="x", padx=10, pady=(2, 5))
-        tk.Label(lev_row,
-                 text=f"권장 레버리지  {rec_lev}배 이하  (ATR {ind.get('atr',2.0):.1f}%)",
-                 bg=DARK_PANEL, fg=DARK_TEXT,
-                 font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-        cv_lev = tk.Canvas(lev_row, bg="#1A1A1A", height=12,
-                           highlightthickness=0)
-        cv_lev.pack(side="left", fill="x", expand=True, padx=(18, 18))
-        def _draw_lev(event=None, cv=cv_lev, safe=rec_lev):
-            cv.delete("all")
-            w = cv.winfo_width()
-            if w < 4: return
-            safe_px = int(w * min(safe / 50, 1.0))
-            warn_px = int(w * min(safe * 2 / 50, 1.0))
-            cv.create_rectangle(0,       1, safe_px, 11, fill=POSITIVE, outline="")
-            cv.create_rectangle(safe_px, 1, warn_px, 11, fill=YELLOW,   outline="")
-            cv.create_rectangle(warn_px, 1, w,       11, fill=NEGATIVE,  outline="")
-            cv.create_text(w // 2, 6, text=f"{safe}배",
-                           fill=DARK_TEXT, font=("Segoe UI", 7, "bold"))
-        cv_lev.bind("<Configure>", _draw_lev)
-        cv_lev.after(15, _draw_lev)
-
-    # ─── 가격 예고 (12시간) — 종합 분석 맨 위, 화면 표시 전용 ──────
-    def _render_forecast(self, sym: str) -> None:
-        """data_manager.get_forecast 결과 표시: 문구(방향·내용) + 판정 시각·근거 수치·검증 상태."""
-        hdr = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-        hdr.pack(fill="x", padx=10, pady=(4, 0))
-        tk.Label(hdr, text="🔮 가격 예고 (12시간)", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                 font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
+    # ── 가격 예고 (12시간) — 맨 위, 화면 표시 전용 ─────────────
+    def _forecast_specs(self, sym: str) -> list:
+        """data_manager.get_forecast 결과: 문구(방향·내용) + 판정 시각·근거 수치·검증 상태."""
         fc = get_forecast(sym)
         if not forecast_enabled():
             head, tail, col, sub = "─ 판정식 없음", "forecast_params.json 학습 필요", DIM_TEXT, ""
@@ -984,89 +767,358 @@ class _Col3Mixin:
                 f"고점 대비 {ft['dd_high']:+.1f}% · OI 4h {ft['oi4h']:+.1f}%")
             if sub and fc["status"]:
                 sub += f" · {fc['status']}"
-        body = tk.Frame(self._verdict_f, bg=DARK_PANEL)
-        body.pack(fill="x", padx=10, pady=(1, 0))
-        tk.Label(body, text=head, bg=DARK_PANEL, fg=col,
-                 font=("Segoe UI", 9, "bold"), anchor="w").pack(side="left")
-        tk.Label(body, text=f"  {tail}", bg=DARK_PANEL, fg=col,
-                 font=("Segoe UI", 8), anchor="w").pack(side="left")
+        specs = [
+            self._row(self._seg("🔮 가격 예고 (12시간)", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"), pady=(4, 0)),
+            self._row(self._seg(head, col, ("Segoe UI", 9, "bold"), anchor="w"),
+                      self._seg(f"  {tail}", col, ("Segoe UI", 8), anchor="w"), pady=(1, 0)),
+        ]
         if sub:
-            tk.Label(self._verdict_f, text=sub, bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Consolas", 7), anchor="w").pack(fill="x", padx=10)
-        tk.Frame(self._verdict_f, bg="#2A2A2A", height=1).pack(fill="x", padx=10, pady=(3, 2))
+            specs.append(("label", sub, DIM_TEXT, ("Consolas", 7), 10, 0))
+        specs.append(("sep", "#2A2A2A", 10, (3, 2)))
+        return specs
 
-    # ─── 롱/숏 엔진 양방향 상태 판단 ────────────────────────────
+    # ── 엔진 판단 (롱·숏) + 권장 레버리지 ──────────────────────
+    def _rec_leverage(self, ind: dict) -> int:
+        """권장 레버리지 — 표시 시점의 ATR%·롱 비율·에너지로 계산 (B4: 기존 상세 갱신 때 값 고정 → 주기 갱신 ATR과 어긋남)."""
+        return RecommendedLeverage.calculate(
+            ind.get("atr", 2.0), ind.get("long_ratio", 50.0), self._calc_energy(ind)).leverage
+
+    def _engine_specs(self, sym: str, ind: dict) -> list:
+        phase, _ = self._get_phase_for_sym(sym)
+        long_r   = self._calc_energy(ind)
+        gates    = engine_gates(sym, self._sort_mode, ind)
+        l_s, l_c, s_s, s_c = self._engine_status(phase, long_r, gates)
+        long_ret, short_ret = self._calc_both_returns(ind)
+        # 예상폭 색상: 엔진 판단에 연동 (✅ → 방향색 · ⚠ → 노랑/주황 · 그 외 회색)
+        long_ret_col  = POSITIVE if "✅" in l_s else (YELLOW if "⚠" in l_s else DIM_TEXT)
+        short_ret_col = NEGATIVE if "✅" in s_s else (ORANGE if "⚠" in s_s else DIM_TEXT)
+        if gates is None:
+            hdr = f"엔진 판단 · {self._sort_mode}는 엔진 모드 아님 — 에너지·장 단계 참고"
+        else:
+            hdr = f"엔진 판단 · {gates['mode']} 모드 기준 (방향 고정·15m RSI·거시 반영, 그 외 조건 별도)"
+        rec = self._rec_leverage(ind)
+        atr = ind.get("atr", 2.0)
+        if gates is None:
+            eng_txt, eng_col = "", DIM_TEXT
+        else:
+            lev = gates["leverage"]
+            eng_txt = f"  · 엔진 설정 {lev}배"
+            eng_col = ORANGE if lev > rec else DIM_TEXT     # 엔진이 권장보다 높은 레버리지를 씀 (F4)
+        return [
+            ("label", hdr, DIM_TEXT, ("Consolas", 7), 10, (0, 1)),
+            self._row(self._seg("▲ 롱", POSITIVE, ("Segoe UI", 9, "bold"), width=5, anchor="w"),
+                      self._seg(l_s, l_c, ("Segoe UI", 9, "bold"), padx=(2, 6)),
+                      self._seg(long_ret, long_ret_col, ("Consolas", 8), "right"), pady=(1, 1)),
+            self._row(self._seg("▼ 숏", NEGATIVE, ("Segoe UI", 9, "bold"), width=5, anchor="w"),
+                      self._seg(s_s, s_c, ("Segoe UI", 9, "bold"), padx=(2, 6)),
+                      self._seg(short_ret, short_ret_col, ("Consolas", 8), "right"), pady=(1, 1)),
+            ("lev", f"권장 레버리지 {rec}배 이하 (ATR {atr:.1f}%)", eng_txt, eng_col, rec),
+            ("sep", "#2A2A2A", 10, (1, 2)),
+        ]
+
     @staticmethod
-    def _engine_status(phase: str, long_r: float):
-        """→ (long_stat, long_col, short_stat, short_col)"""
+    def _engine_status(phase: str, long_r: float, gates: dict | None = None):
+        """→ (long_stat, long_col, short_stat, short_col) — 에너지·장 단계 판단 + 엔진 방향 게이트(G0·G2·G7.5) 차단.
+        장 단계 = 1열 '추세 단계' 7가지(▲▲ 상승 진행·▲! 급등 진행·▲ 상승 초기·▼▼ 하락 진행·▼! 급락 진행·▼ 하락 초기·⟳ 전환 대기).
+        기존: 실제 장 단계와 맞지 않는 키워드(상승 과열·하락 과매도·상승/하락 전환)로 급등·급락 경계가 동작하지 않았고,
+        하락 장에서 롱 ✅ 억제가 없었으며, 엔진이 막는 방향에도 ✅ 표시 (2026-11-29 F1~F3·F7)."""
         pct = int(long_r * 100)
         sct = 100 - pct
+        up, down = phase.startswith("▲"), phase.startswith("▼")
 
-        # ── 롱 엔진 ──
-        if "상승 과열" in phase:
-            l_s, l_c = "⚠️ 과열·고점 경계", ORANGE
-        elif pct >= 65 and any(k in phase for k in ("상승 전환","상승 초기","상승 진행")):
+        # ── 롱 ──
+        if "급등" in phase:
+            l_s, l_c = "⚠ 급등·고점 경계", ORANGE
+        elif pct >= 65 and up:
             l_s, l_c = "✅ 주력 진입",     POSITIVE
         elif pct >= 55:
-            l_s, l_c = "✅ 진입 검토",     "#8ad7b5"
+            l_s, l_c = "✅ 진입 검토",     LIGHT_GREEN
         elif pct >= 45:
-            l_s, l_c = "⚠️ 신중 접근",    YELLOW
+            l_s, l_c = "⚠ 신중 접근",     YELLOW
         elif pct >= 30:
             l_s, l_c = "⏸ 대기",           DIM_TEXT
         else:
             l_s, l_c = "❌ 부적합",        ORANGE
 
-        # ── 숏 엔진 ──
-        if "하락 과매도" in phase:
-            s_s, s_c = "⚠️ 과매도·저점 경계", ORANGE
-        elif sct >= 65 and any(k in phase for k in ("하락 전환","하락 초기","하락 진행")):
+        # ── 숏 ──
+        if "급락" in phase:
+            s_s, s_c = "⚠ 급락·저점 경계", ORANGE
+        elif sct >= 65 and down:
             s_s, s_c = "✅ 주력 진입",     NEGATIVE
         elif sct >= 55:
             s_s, s_c = "✅ 진입 검토",     ORANGE
         elif sct >= 45:
-            s_s, s_c = "⚠️ 신중 접근",    YELLOW
+            s_s, s_c = "⚠ 신중 접근",     YELLOW
         elif sct >= 30:
             s_s, s_c = "⏸ 대기",           DIM_TEXT
         else:
             s_s, s_c = "❌ 부적합",        DIM_TEXT
 
-        # 상승 계열 phase에서 숏 ✅ 억제 (phase-energy 모순 방지)
-        if any(k in phase for k in ("상승 전환", "상승 초기", "상승 진행", "상승 과열")):
-            if "✅" in s_s:
-                s_s, s_c = "⏸ 대기", DIM_TEXT
+        # 장 단계와 반대 방향 ✅ 억제 (상승 장 숏 · 하락 장 롱)
+        if up and "✅" in s_s:
+            s_s, s_c = "⏸ 대기", DIM_TEXT
+        if down and "✅" in l_s:
+            l_s, l_c = "⏸ 대기", DIM_TEXT
 
-        # 전환 대기 특수 처리 (최종 override)
         if "전환 대기" in phase:
             l_s, l_c = "⏸ 방향 대기", YELLOW
             s_s, s_c = "⏸ 방향 대기", YELLOW
 
+        # 엔진 방향 게이트 — 엔진이 이 방향 진입을 막으면 에너지 판단보다 우선 (최종 override)
+        if gates:
+            if gates.get("long"):
+                l_s, l_c = f"⛔ 엔진 차단 · {gates['long']}", DIM_TEXT
+            if gates.get("short"):
+                s_s, s_c = f"⛔ 엔진 차단 · {gates['short']}", DIM_TEXT
+
         return l_s, l_c, s_s, s_c
 
-    # ─── 롱/숏 양방향 예상 수익 ──────────────────────────────────
     @staticmethod
     def _calc_both_returns(ind: dict) -> tuple:
-        """항상 롱·숏 양방향 수익 범위 반환"""
+        """롱·숏 예상폭 (레버리지 없는 가격 변동 %) — ATR×0.7과 반대쪽 청산 근접 추정 중 작은~큰 값 (참고용 추정)."""
         atr   = ind.get("atr", 2.0)
         liq_l = abs(ind.get("liq_long_pct",  -1.5))
         liq_s = abs(ind.get("liq_short_pct",  1.5))
         base      = round(atr * 0.7, 1)
-        long_ret  = f"+{min(base, liq_s):.1f}%~+{max(base, liq_s):.1f}%"
-        short_ret = f"+{min(base, liq_l):.1f}%~+{max(base, liq_l):.1f}%"
+        long_ret  = f"예상폭 +{min(base, liq_s):.1f}~+{max(base, liq_s):.1f}%"
+        short_ret = f"예상폭 +{min(base, liq_l):.1f}~+{max(base, liq_l):.1f}%"
         return long_ret, short_ret
 
-    # ─── 에너지 계산 ──────────────────────────────────────────
+    # ── Sort by 선정 근거 ─────────────────────────────────────
+    def _ctx_head(self, text: str, fg: str = ACCENT_BLUE) -> tuple:
+        return self._row(self._seg(text, fg, ("Segoe UI", 8, "bold"), anchor="w"), pady=(2, 1))
+
+    def _detail_rows(self, lines: list) -> list:
+        return [self._row(self._seg(t, DIM_TEXT, ("Consolas", 8), anchor="w")) for t in lines]
+
+    def _mode_context_specs(self, sym: str, ind: dict) -> list:  # noqa: C901
+        mode = self._sort_mode
+        out: list = []
+        if mode == "24h Ticker":
+            _row = get_row(sym)   # 24h 목록은 거래량 상위 200 밖 종목 포함
+            if _row is None:
+                return []
+            # 1열에 표시된 순위 우선 (분석 중 1열은 멈춰 있음 — 1열 # 칸과 같은 숫자), 1열에 없으면 실시간 순위
+            _rank = next((i + 1 for i, (_, s) in enumerate(getattr(self, "_row_frames", [])) if s == sym), None)
+            if _rank is None:
+                _sorted = self._get_sorted_ranking()
+                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+            segs = [self._seg("🎯 24h 변동률 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                    self._seg(_row[4], _row[5], ("Consolas", 8, "bold"), anchor="w")]
+            if _rank is not None:
+                segs.append(self._seg(f"  (전체 {_rank}위)", DIM_TEXT, ("Segoe UI", 8), anchor="w"))
+            out.append(self._row(*segs, pady=(2, 1)))
+        elif mode in ("Sharp rise", "Sharp decline"):
+            rise = mode == "Sharp rise"
+            res  = self._calc_rise_score(sym) if rise else self._calc_decline_score(sym)
+            if not res["ready"]:
+                # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음 (2026-11-16)
+                out.append(self._ctx_head(f"⚠ {mode} 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+            elif not res["qualified"]:
+                _why = (f"SR {res['sr']:.0f}%<50% & FR 미달" if rise          # Sharp decline: 미달 조건 표시 (롱 50% 미만 / FR 음수)
+                        else f"롱쏠림 {res['lr']:.0f}% < 50%" if res["lr"] < 50.0 else f"FR {res['fr']:+.3f}% 음수")
+                out.append(self._ctx_head(f"⚠ {mode} 자격 미달 ({_why}) — 참고용 분석", ORANGE))
+            else:
+                _sorted = self._get_sorted_ranking()
+                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                # 자격은 있으나 목록에 없음(4점 미만·20/30위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시 (2026-11-16)
+                _rank_txt = (f"전체 {_rank}위" if _rank is not None
+                             else f"목록 밖 (4점 미만·{20 if rise else 30}위 밖)")
+                out.append(self._row(self._seg(f"🎯 {mode} 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                                     self._seg(f"{_rank_txt} · 총 {res['total']}/{res['max']}점", DARK_TEXT,
+                                               ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
+                sc = res["scores"]
+                if rise:
+                    lines = [f"숏쏠림 {res['sr']:.0f}%(+{sc['sr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
+                             f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
+                             f"Player{'✅' if res['has_rise_tag'] else '—'}(+{sc['player']})"]
+                else:
+                    lines = [f"롱쏠림 {res['lr']:.0f}%(+{sc['lr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
+                             f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
+                             f"Player{'✅' if res['has_decline_tag'] else '—'}(+{sc['player']})"]
+                out += self._detail_rows(lines)
+        elif mode == "Volatility":
+            _row = next((d for d in _live_ranking() if d[0] == sym), None)
+            if _row is None:
+                # 거래량 상위 200 밖 — 기존: 아무것도 표시하지 않음
+                out.append(self._ctx_head("⚠ Volatility 목록 밖 (거래량 상위 200 밖) — 참고용 분석", ORANGE))
+            elif not bars_ready(sym):
+                # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값 ATR이라 표시하지 않음 (V6)
+                out.append(self._ctx_head("⚠ Volatility 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+            elif not ind.get("_atr_ready"):
+                out.append(self._ctx_head("⚠ Volatility ATR 데이터 부족 (1h 봉 15개 미만·조회 실패)", ORANGE))
+            else:
+                _sorted = self._get_sorted_ranking()
+                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                _atr = ind.get("atr", 2.0)
+                # 목록 밖(100위 밖·블랙리스트) → 순위 대신 목록 밖 표시 (V6)
+                _rank_txt = f"  (전체 {_rank}위)" if _rank is not None else "  (목록 밖 — 100위 밖)"
+                out.append(self._row(self._seg("🎯 Volatility 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                                     self._seg(f"ATR {_atr:.2f}% ({AtrPercent.label(_atr)})", AtrPercent.color(_atr),
+                                               ("Consolas", 8, "bold"), anchor="w"),   # 소수 2자리 (V5)
+                                     self._seg(_rank_txt, DIM_TEXT, ("Segoe UI", 8), anchor="w"), pady=(2, 1)))
+                # 엔진 Volatility 모드 G4 ATR% 허용 범위 — 1열 '엔진 ATR 범위' 열과 같은 판정 (진입 보장 아님)
+                _band = _ctx.engine_atr_band("Volatility")
+                if _band is not None:
+                    _lo, _hi = _band
+                    if _atr > _hi:
+                        _btxt, _bcol = f"▲ 엔진 ATR 범위 초과 (>{_hi:.1f}%) — 진입 차단", ORANGE
+                    elif _atr < _lo:
+                        _btxt, _bcol = f"▼ 엔진 ATR 범위 미만 (<{_lo:.2f}%) — 진입 차단", DIM_TEXT
+                    else:
+                        _btxt, _bcol = f"✓ 엔진 ATR 범위 안 ({_lo:.2f}~{_hi:.1f}%) — 다른 진입 조건은 별도", POSITIVE
+                    out.append(self._row(self._seg(_btxt, _bcol, ("Consolas", 8), anchor="w")))
+        elif mode == "4TF Optimization":
+            res = self._calc_4tf_score(sym)
+            if not res["ready"]:
+                # T8: 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음
+                out.append(self._ctx_head("⚠ 4TF Optimization 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+            else:
+                _sorted = self._get_sorted_ranking()
+                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                sc = res["scores"]
+                # T8: 목록 밖(4점 미만·일일 중립·50위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시
+                _rank_txt = f"전체 {_rank}위" if _rank is not None else "목록 밖 (4점 미만·일일 중립·50위 밖)"
+                out.append(self._row(self._seg("🎯 4TF Optimization 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                                     self._seg(f"{_rank_txt} · 총 {res['total']}/{res['max']}점", DARK_TEXT,
+                                               ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
+                # 일일 추세(1h·4h·1d 같은 방향 2개 이상) = 기준 방향, 단기 추세(1m~15m 3개 이상) 참고
+                out.append(("label", f"일일 추세 {trend_text(res['daily'])}  ·  단기 추세 {trend_text(res['short'])}",
+                            DARK_TEXT, ("Consolas", 8, "bold"), 10, (0, 1)))
+                if res["base_dir"] is None:
+                    out.append(("label", "⚠ 일일 추세 중립 (1h·4h·1d 같은 방향 2개 미만) — 목록 제외, 단기일치·1m진입·일일강도·추세쏠림 0점",
+                                ORANGE, ("Segoe UI", 8), 10, (0, 1)))
+                out += self._detail_rows([
+                    f"단기일치 {sc['align']}/4(+{sc['align']})  1m진입{'✅' if sc['entry'] else '—'}(+{sc['entry']})  "
+                    f"일일강도 {sc['macro']}/2(+{sc['macro']})",
+                    f"거래량Top10{'✅' if sc['volume'] else '—'}(+{sc['volume']}, rank {res['vol_rank']})  "
+                    f"OI 1h {res['oi']:+.1f}%{'✅' if sc['oi'] else '—'}(+{sc['oi']})  "
+                    f"추세쏠림{'✅' if sc['balance'] else '—'}(+{sc['balance']})",
+                ])
+                # 엔진 4TF 모드 기본 조건 (G4 ATR 범위 · G_K 5분 K) — 점수 아님, 배정 전 확인용 (다른 진입 조건은 별도)
+                _band4 = _ctx.engine_atr_band("4TF Optimization")
+                _kg = _ctx.engine_k_gate("4TF Optimization")
+                if _band4 is not None and _kg is not None:
+                    _atr4 = res["atr"]
+                    _atr_ok = _band4[0] <= _atr4 <= _band4[1]
+                    _k5 = ind.get("tf5", {}).get("k", 50.0)
+                    if res["base_dir"] == "▲":
+                        _k_ok, _k_rule = _k5 <= _kg[0], f"롱 ≤{_kg[0]:.0f}"
+                    elif res["base_dir"] == "▼":
+                        _k_ok, _k_rule = _k5 >= _kg[1], f"숏 ≥{_kg[1]:.0f}"
+                    else:
+                        _k_ok, _k_rule = False, "방향 중립"
+                    out.append(("label",
+                                f"엔진 4TF 기본 조건: ATR {_atr4:.2f}% ({_band4[0]:.2f}~{_band4[1]:.1f}) "
+                                f"{'✅' if _atr_ok else '❌'} · 5분 K {_k5:.0f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
+                                f" — 다른 진입 조건 별도",
+                                # 오른쪽 여백 0 — 최악(ATR 12.34%·방향 중립) 545px가 폭 543px에서 잘리던 문제 (2026-11-29)
+                                POSITIVE if (_atr_ok and _k_ok) else ORANGE, ("Consolas", 8), (10, 0), (0, 1)))
+        elif mode == "Newly Listed":
+            # 1열에 표시한 같은 행(상장 경과일·24h 등락률)으로 계산 → 점수·순위 1열과 일치
+            _nl_shown = self._nl_rows.get(sym)
+            res = self._calc_newlist_score(sym, _nl_shown) if _nl_shown is not None else None
+            if res is None:
+                out.append(self._ctx_head(
+                    "⚠ Newly Listed 대상 아님 (1열 목록 밖 — 상장 30일 초과·미상·주식/ETF·자격 미달 또는 상위 30위 밖)", ORANGE))
+            elif not res["ready"]:
+                # N6: 봉 지표 미준비(갱신 대상 밖·데이터 준비 중) — 기본값을 측정값처럼 표시하지 않음
+                out.append(self._ctx_head("⚠ Newly Listed 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+            elif not res["qualified"]:
+                out.append(self._ctx_head(
+                    f"⚠ Newly Listed 자격 미달 (VSS {res['vss']:.2f}<1.2 & OI 1h {res['oi']:+.1f}%<3%) — 참고용 분석", ORANGE))
+            else:
+                _rank = list(self._nl_rows).index(sym) + 1   # 1열 표시 순위
+                out.append(self._row(self._seg("🎯 Newly Listed 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                                     self._seg(f"전체 {_rank}위 · 총 {res['total']}/{res['max']}점 × 연령가중 "
+                                               f"{res['age_weight']:.1f} = {res['weighted']:.1f}점", DARK_TEXT,
+                                               ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
+                sc = res["scores"]
+                out += self._detail_rows([
+                    f"Volume Surge VSS {res['vss']:.2f}(+{sc['surge']})  OI 1h Momentum {res['oi']:+.1f}%(+{sc['oi']})",
+                    f"Price Velocity 24h {res['chg']:+.2f}%(+{sc['velocity']})  FR 숏 쏠림 {res['fr']:+.3f}%(+{sc['funding']})",
+                ])
+        elif mode == "Pending Listing":
+            # 상장 예정 종목 목록 모드 — 선택된 종목(이전 Sort by에서 고른 종목)은 이 모드의 분석 대상이 아님
+            out.append(self._ctx_head("⚠ Pending Listing은 상장 예정 종목 목록 — 아래는 선택 종목 일반 분석", ORANGE))
+        if out:
+            out.append(("sep", "#2A2A2A", 10, (2, 2)))
+        return out
+
+    # ── 기술·파생 요약 ────────────────────────────────────────
+    def _summary_specs(self, sym: str, ind: dict) -> list:
+        lines = []
+        # 기술 요약 — TechnicalVerdictPanel 위임
+        tv = TechnicalVerdictPanel.analyze(
+            rsi_1h    = ind.get("rsi", 50.0),
+            bpr       = ind.get("bpr", 0.5),
+            ema_align = ind.get("align", ""),
+        )
+        lines.append((tv.prefix, tv.summary, tv.suffix, tv.color))
+        # 파생 요약/주의/위험 — DerivativeVerdictPanel 위임
+        # Player 태그 — 에너지 패널·1열과 같은 결과 (data_manager.get_player 단일 정의, 표시용 상위 4개)
+        _det = get_player(sym)
+        player_tags = [(t.tag_text, t.tag_color, t.strength_pct) for t in _det.tags] if _det else []
+        lev, lev_src = self._cost_leverage(sym, ind)
+        dvr = DerivativeVerdictPanel.analyze(
+            oi_change_pct = ind.get("oi_change", 0.0),
+            player_tags   = player_tags,
+            fr_pct        = ind.get("funding_rate", 0.0),
+            long_pct      = ind.get("long_ratio", 50.0),
+            leverage      = lev,
+            leverage_src  = lev_src,
+            interval_h    = funding_interval_hours(sym),
+        )
+        lines.append((dvr.derivative_line.prefix, dvr.derivative_line.summary,
+                      dvr.derivative_line.suffix, dvr.derivative_line.color))
+        for w in dvr.warning_lines + dvr.risk_lines:
+            lines.append((w.prefix, w.summary, w.suffix, w.color))
+        return [self._row(self._seg(prefix, DIM_TEXT, ("Segoe UI", 8, "bold"), width=4, anchor="w"),
+                          self._seg(mid, DARK_TEXT, ("Segoe UI", 8), anchor="w"),
+                          self._seg(f"  {suffix}", col, ("Segoe UI", 8, "bold"), anchor="w"), pady=1)
+                for prefix, mid, suffix, col in lines]
+
+    def _cost_leverage(self, sym: str, ind: dict) -> tuple[int, str]:
+        """펀딩비 하루 비용 계산 레버리지 — Sort by와 같은 엔진 모드의 설정 레버리지(실제 사용), 엔진 모드가 아니면 권장 레버리지."""
+        gates = engine_gates(sym, self._sort_mode, ind)
+        if gates is not None:
+            return gates["leverage"], "엔진"
+        return self._rec_leverage(ind), "권장"
+
+    # ── Newly Listed 생애주기 (상장 일수가 있는 종목 — 모든 Sort by) ──
+    def _newly_specs(self, sym: str, ind: dict) -> list:
+        _nl_days = get_listing_days(sym)   # 1열 행·Newly Listed와 같은 정의 (거래량 상위 200 밖 포함)
+        _lc_res = None
+        if _nl_days > 0 and fr_ready(sym):     # N7·N-1: 갱신 대상 밖 기본값·옛 OI로 생애주기 판정하지 않음 (Newly 채점과 같은 기준)
+            _lc_res = lifecycle_summary(_nl_days, ind)
+        if not _lc_res:
+            return []
+        _lc_stage, _lc_lbl, _lc_col, _lc_strat = _lc_res
+        _pchg = ind.get("price_change_pct", 0.0)
+        _h24p = ind.get("high_24h_pct",     0.0)       # (24h 고가 − 현재가) ÷ 현재가 %
+        _dd   = -_h24p / (100.0 + _h24p) * 100.0 if _h24p > -100.0 else 0.0   # 고점 대비 (현재가 ÷ 고가 − 1) — 가격 예고와 같은 부호
+        specs = [
+            ("sep", "#333333", 10, (4, 2)),
+            self._row(self._seg("★ Newly Listed 분석", ACCENT_BLUE, ("Segoe UI", 8, "bold")),
+                      self._seg(f" D+{_nl_days} ", NEW_FG, ("Segoe UI", 7, "bold"), "right", bg=NEW_BG, padx=0),
+                      pady=(0, 2)),
+        ]
+        for pfx, txt, col2 in (
+            ("단계", _lc_lbl,                                                    _lc_col),
+            ("24h",  f"변화 {_pchg:+.1f}%  고점 대비 {_dd:+.1f}%",               DIM_TEXT),
+            ("거래", f"VSS {ind.get('vss', 1.0):.1f}  OI(10분) {ind.get('oi_change', 0.0):+.1f}%"
+                     f"  OI(1h) {ind.get('oi_change_1h', 0.0):+.1f}%",           DIM_TEXT),
+            ("전략", _lc_strat,                                                   ACCENT_BLUE),
+        ):
+            specs.append(self._row(self._seg(pfx, DIM_TEXT, ("Segoe UI", 8, "bold"), width=4, anchor="w"),
+                                   self._seg(txt, col2, ("Segoe UI", 8), anchor="w"), pady=1))
+        return specs
+
+    # ─── 에너지 계산 (3열 공용 — EnergyBalance 단일 정의) ─────────
     @staticmethod
     def _calc_energy(ind: dict) -> float:
-        """BPR 50% + RSI 25% + VWAP 15% + Stoch 10% 가중 합산 → 롱 에너지 비율"""
-        bpr     = ind.get("bpr",  0.5)
-        rsi     = ind.get("rsi", 50.0)
-        stoch_k = ind.get("tf1h", {}).get("k", 50.0)   # KeyError 방지
-        vwap    = ind.get("vwap", "")
-        raw = (bpr * 0.50
-               + (rsi     / 100.0) * 0.25
-               + (0.15 if "위" in vwap else 0.0)
-               + (stoch_k / 100.0) * 0.10)
-        return max(0.05, min(0.95, raw))
+        """BPR 50% + RSI 25% + VWAP 15%(위 15·근접 7.5·아래 0) + Stoch 10% → 롱 에너지 비율 (중립 입력 = 0.5)."""
+        return EnergyBalance.from_ind(ind).long_ratio
 
     def _get_phase_for_sym(self, sym: str) -> tuple:
         """1열 행의 추세 단계 (거래량 상위 200 밖 종목 포함 — 엔진 판단이 1열 표시와 같은 추세 단계 사용)."""

@@ -1,8 +1,8 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/vwap.py
 VWAP — Volume Weighted Average Price 이탈률
-(현재가 - VWAP) / VWAP × 100 (%)
-기술분석 패널 표시 및 진입 시점 참조에 사용
+(현재가 - VWAP) / VWAP × 100 (%) — 5분봉 최근 79개 창(약 6.6시간, 세션 VWAP 아님), 거래대금 가중
+3열 기술 분석 표시·에너지 VWAP 위치에 사용 (엔진 진입 판정에는 미사용)
 """
 from __future__ import annotations
 

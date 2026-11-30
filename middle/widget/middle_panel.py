@@ -444,6 +444,19 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # Frame 모드: destroy는 호출하지 않음 — 단일 창 통합 GUI에서 main.py가 종료 관리
 
     # ── 3열 통합 탭 전환 (종합분석 | 기술분석 | Player Detection | 파생분석) ──
+    def _refresh_mid_visible(self) -> None:
+        """3열 현재 탭만 다시 그림 — 기존: 데이터 갱신마다 숨긴 탭까지 5개 패널 모두 재생성(약 0.175초, 2026-11-29)."""
+        tab = getattr(self, "_cur_mid_tab", "verdict")
+        if tab == "verdict":
+            self._refresh_verdict()
+        elif tab == "tech":
+            self._refresh_indicators()
+            self._refresh_ema()
+        elif tab == "player":
+            self._refresh_energy()
+        else:
+            self._refresh_deriv()
+
     def _switch_mid_tab(self, tab: str) -> None:
         self._cur_mid_tab = tab
         # 모든 콘텐츠 숨김
@@ -469,6 +482,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         else:
             self._deriv_f.pack(fill="both", expand=True)
             self._deriv_tab_btn.configure(bg=DARK_PANEL, fg=ACCENT_BLUE)
+        # 숨겨 둔 동안 건너뛴 갱신 반영 — 분석 중일 때만 (대기·RANKING은 초기화 화면 유지)
+        if getattr(self, "_app_state", "IDLE") == "ANALYSIS":
+            self._refresh_mid_visible()
 
     def _on_body_sash_release(self, event: tk.Event) -> None:
         """body_pane sash 드래그 후 비율 저장 — _apply_ratio와 동일한 분모 사용"""
@@ -599,8 +615,11 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         if self._verdict_title_lbl is not None:
             self._verdict_title_lbl.configure(text=f"📋 {mode} 분석 및 권장 레버리지")
         # 판단 내용은 분석 중(종목 선택 상태)일 때만 — 선택하지 않은 기본 종목(BTCUSDT) 판단 표시 방지 (2026-11-12)
+        # 화면이 한가할 때 그림 — 호출부(1열 Sort by 변경)가 이 함수 다음에 1열 목록을 다시 만들므로, 새 목록 기준 순위·대상 여부로
+        # (기존: 1열 재구성 전 옛 목록으로 그려 '전체 N위'·'대상 아님'이 다음 갱신까지 틀림, 2026-11-29 B2).
+        # 현재 3열 탭 전체 — 기술·플레이어 탭의 🎯 Sort by 표시도 새 모드로 (기존 종합분석만)
         if self._app_state == "ANALYSIS":
-            self._refresh_verdict()
+            self.after_idle(self._refresh_mid_visible)
 
     # ── 1열 Time Fix 타이머 1초 틱 연동: 30초마다 3열 선택 심볼 보조 갱신 ──
     def _on_time_fix_tick(self) -> None:
@@ -789,11 +808,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         if self._app_state != "ANALYSIS":
             return
         self._refresh_header()       # 헤더도 최신 데이터로 재갱신
-        self._refresh_indicators()
-        self._refresh_ema()
-        self._refresh_deriv()
-        self._refresh_energy()
-        self._refresh_verdict()
+        self._refresh_mid_visible()  # 3열은 보이는 탭만 (숨긴 탭은 탭을 열 때 그림 — 2026-11-29 성능)
         self._refresh_tf_buttons()
         # 2열(현재 탭)은 호출부 _on_data_ready._check_and_refresh 가 1번만 예약한다
         # (2026-11-23: 이 함수도 2열을 예약해 데이터 갱신마다 2번 다시 그리던 중복 삭제)

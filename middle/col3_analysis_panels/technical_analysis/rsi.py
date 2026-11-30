@@ -1,7 +1,7 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/rsi.py
-RSI (Relative Strength Index) — 멀티 타임프레임 (1m·5m·1h·4h)
-종합분석 선정 근거 / Sharp rise·decline 스코어링에 사용
+RSI (Relative Strength Index) — 1시간봉 RSI(14)
+3열 기술 분석·종합분석 표시용 (과매수·과매도 기준 OVERBOUGHT·OVERSOLD 공용 — 엔진 G2는 15m RSI 별도)
 """
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ class RSI:
     """RSI 계산기 (Wilder smoothing)."""
 
     DEFAULT_PERIOD = 14
+    OVERBOUGHT     = 70.0   # 기술 분석 탭·종합분석 공용 (2026-11-30: 기존 종합분석 75/25 — 탭 70/30과 달랐음)
+    OVERSOLD       = 30.0
 
     @classmethod
     def calculate(cls, bars: list[OHLCVBar], period: int = DEFAULT_PERIOD) -> float:
@@ -48,9 +50,9 @@ class RSI:
 
     @staticmethod
     def label(v: float) -> str:
-        return "(Overbought)" if v > 70 else ("(Oversold)" if v < 30 else "(Neutral)")
+        return "(Overbought)" if v > RSI.OVERBOUGHT else ("(Oversold)" if v < RSI.OVERSOLD else "(Neutral)")
 
     @staticmethod
     def color(v: float) -> str:
-        return _NEG if v > 70 else (_POS if v < 30 else _BLU)
+        return _NEG if v > RSI.OVERBOUGHT else (_POS if v < RSI.OVERSOLD else _BLU)
 

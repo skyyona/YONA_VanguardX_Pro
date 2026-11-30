@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from middle.col3_analysis_panels.technical_analysis.rsi import RSI
+
 from middle.widget.constants import (
     POSITIVE as _POSITIVE, NEGATIVE as _NEGATIVE, YELLOW as _YELLOW,
 )
@@ -30,7 +32,7 @@ class TechnicalVerdictPanel:
         ema_align:   str,    # "정배열" | "역배열" | "혼조"
     ) -> TechnicalVerdict:
         """RSI·BPR·EMA 조합 → 종합분석 기술 요약 라인."""
-        summary = f"RSI {rsi_1h:.0f}·BPR {int(bpr * 100)}%·EMA {ema_align}"
+        summary = f"RSI {rsi_1h:.0f}·BPR {bpr * 100:.0f}%·EMA {ema_align}"   # BPR 반올림 (기술 분석 탭과 같음, 기존 버림)
 
         if ema_align == "정배열":
             suffix = "→ 상승 구조"
@@ -43,8 +45,8 @@ class TechnicalVerdictPanel:
             color  = _YELLOW
 
         # [W-G] BPR 보조 경고 — bpr.py 임계 재사용 (>0.65 Bull / <0.35 Bear)
-        # RSI 정상 범위(25~75)일 때만 반영. RSI 경고가 뒤에서 덮어쓰므로 우선순위 낮음.
-        if 25 < rsi_1h < 75:
+        # RSI 정상 범위(RSI.OVERSOLD~OVERBOUGHT)일 때만 반영. RSI 경고가 뒤에서 덮어쓰므로 우선순위 낮음.
+        if RSI.OVERSOLD < rsi_1h < RSI.OVERBOUGHT:
             if bpr < 0.35:   # 매도 압박 강함
                 if ema_align == "정배열":
                     suffix = "→ 상승 구조 · 매도 압박 주의"
@@ -63,10 +65,11 @@ class TechnicalVerdictPanel:
                 # 정배열은 이미 상승 판정 — suffix/color 유지
 
         # RSI 과매도·과매수 경고 — 최고 우선순위 (BPR 보조 경고를 덮어씀)
-        if rsi_1h >= 75 and ema_align != "역배열":
+        # 기준 = 기술 분석 탭과 같은 RSI.OVERBOUGHT·OVERSOLD (70·30, 기존 75·25)
+        if rsi_1h > RSI.OVERBOUGHT and ema_align != "역배열":
             suffix = "→ 과매수 주의 (RSI 고점)"
             color  = _YELLOW
-        elif rsi_1h <= 25 and ema_align != "정배열":
+        elif rsi_1h < RSI.OVERSOLD and ema_align != "정배열":
             if ema_align == "역배열":
                 suffix = "→ 단기 반등 가능 (하락 추세 주의)"
                 color  = _YELLOW

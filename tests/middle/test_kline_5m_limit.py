@@ -1,7 +1,7 @@
 """
 tests/middle/test_kline_5m_limit.py
 klines 요청 봉 수(_KLINES_LIMITS: 1m·3m·5m·15m·1h 200 / 4h·1d 80) — STAGE3·_refresh_detail·get_ohlcv 세 경로 동일,
-지표가 전체 봉(199·79)으로 계산되는지, 두 경로 캐시 봉 수가 같은지 + VWAP·5m ATR% 기존 창 유지.
+지표가 전체 봉(199·79)으로 계산되는지, 두 경로 캐시 봉 수가 같은지 + VWAP·5m ATR% 79봉 창 (두 경로 같음, 2026-11-30).
 네트워크 무의존: 시세·파생 서비스만 대역으로 교체하고 실제 갱신 함수를 실행.
 klines 대역은 요청 limit에서 미완성 봉 1개를 뺀 수만큼 마감 봉을 돌려준다(ohlcv_data._parse_klines 동작).
 """
@@ -78,7 +78,7 @@ def test_detail_vwap_atr5m_keep_previous_79_bar_window_and_tf5_uses_all():
     dm, _ = _make_dm()
     dm._refresh_detail("BTCUSDT")
     ind, b5m = dm._ind_cache["BTCUSDT"], _bars("5m", 199)
-    win = b5m[-dm_mod._VWAP_ATR5M_BARS_DETAIL:]
+    win = b5m[-dm_mod._VWAP_ATR5M_BARS:]
     assert ind["atr_pct_5m"] == AtrPercent.calculate(win)
     assert ind["vwap"] == VWAP.calculate(win).label
     # VWAP는 창 전체 합산 → 199봉 전체였다면 달라짐 (ATR%는 Wilder 수렴으로 창 길이에 둔감해 판별용 부적합)
@@ -124,15 +124,21 @@ def test_get_ohlcv_fallback_uses_limit_table_no_short_cache():
         assert len(out) == n
 
 
-def test_stage3_vwap_atr5m_keep_previous_59_bar_window_and_tf5_uses_all():
-    """STAGE3: VWAP·5m ATR%는 최근 59봉(기존 창), tf5 StochRSI는 199봉 전체."""
+def test_stage3_vwap_atr5m_same_79_bar_window_as_detail_and_tf5_uses_all():
+    """STAGE3: VWAP·5m ATR%는 상세 갱신과 같은 최근 79봉 (기존 59봉 → 같은 봉에서 VWAP 위치 15.8% 다름, 2026-11-30),
+    tf5 StochRSI는 199봉 전체."""
     dm, _ = _make_dm()
     dm._sorted_tickers = [SymbolTicker("BTCUSDT", 130.0, 1.0, 1.0, 1e9, 131.0, 99.0)]
     dm._refresh_topn_klines(1)
     ind, b5m = dm._ind_cache["BTCUSDT"], _bars("5m", 199)
-    win = b5m[-dm_mod._VWAP_ATR5M_BARS_TOPN:]
+    win = b5m[-dm_mod._VWAP_ATR5M_BARS:]
+    assert dm_mod._VWAP_ATR5M_BARS == 79
     assert ind["atr_pct_5m"] == AtrPercent.calculate(win)
     assert ind["vwap"] == VWAP.calculate(win).label
-    assert ind["vwap"] != VWAP.calculate(b5m).label
+    assert ind["vwap"] != VWAP.calculate(b5m[-59:]).label                  # 기존 STAGE3 59봉이었다면 달라짐
     assert ind["tf5"]["k"] == StochRSI.calculate_with_series(b5m)[0].k
-    assert ind["tf5"]["k"] != StochRSI.calculate_with_series(win)[0].k    # 기존 59봉이었다면 달라짐
+    assert ind["tf5"]["k"] != StochRSI.calculate_with_series(win)[0].k
+    stage3 = (ind["vwap"], ind["atr_pct_5m"], ind["rsi"])
+    dm._refresh_detail("BTCUSDT")                                         # 같은 봉 — 상세 갱신과 같은 값 (RSI 포함)
+    ind = dm._ind_cache["BTCUSDT"]
+    assert (ind["vwap"], ind["atr_pct_5m"], ind["rsi"]) == stage3

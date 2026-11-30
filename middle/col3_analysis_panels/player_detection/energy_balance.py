@@ -1,83 +1,66 @@
 ﻿"""
 middle/col3_analysis_panels/player_detection/energy_balance.py
-에너지 균형 (롱/숏) 계산 — Player Detection 패널 하단 분할 바
-_calc_energy() + _energy_status() 로직 대응
+에너지 균형 (롱/숏) 계산 — 3열 Player Detection 분할 바·종합분석 엔진 판단·권장 레버리지 공용 단일 정의
 
 가중 합산:
   BPR(매수압박) 50% + RSI 1h 25% + VWAP 위치 15% + StochRSI K(1h) 10%
+  VWAP 위치: 위 15% · 근접 7.5% · 아래 0% — 모든 입력이 중립(BPR 0.5·RSI 50·VWAP 근접·K 50)이면 정확히 0.5
+  (2026-11-29: 기존 근접·아래 모두 0 → 중립 입력이 0.425로 숏 쪽 치우침, 기본값만으로 '숏 ✅' 표시)
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from middle.widget.constants import (
-    POSITIVE as _POSITIVE, NEGATIVE as _NEGATIVE, ORANGE as _ORANGE,
-    YELLOW as _YELLOW, LIGHT_GREEN as _LGR,
-)
-_LIGHT_GREEN = _LGR
+_VWAP_WEIGHT = {"above": 0.15, "near": 0.075, "below": 0.0}
+
+
+def vwap_pos_from_label(label: str) -> str:
+    """ind["vwap"] 표시 문구(VWAP._classify) → "above" | "below" | "near"."""
+    if label.startswith("VWAP 위"):
+        return "above"
+    if label.startswith("VWAP 아래"):
+        return "below"
+    return "near"
 
 
 @dataclass
 class EnergyBalanceResult:
-    long_ratio:  float   # 롱 에너지 비율 (0.0~1.0)
+    long_ratio:  float   # 롱 에너지 비율 (0.05~0.95)
     long_pct:    int     # 롱 에너지 % (정수)
     short_pct:   int     # 숏 에너지 %
-    status_text: str     # 상태 메시지
-    status_color: str    # 상태 색상
 
 
 class EnergyBalance:
-    """에너지 균형 계산기.
-
-    _calc_energy(ind) + _energy_status(long_ratio) 로직 그대로 대응.
-    각 입력은 해당 전문 모듈에서 계산된 값을 받음.
-    """
+    """에너지 균형 계산기 (각 입력은 해당 전문 모듈에서 계산된 값)."""
 
     @staticmethod
     def calculate(
-        bpr:           float = 0.5,    # BPR.from_candles() 또는 BPR.from_taker_ratio()
-        rsi_1h:        float = 50.0,   # RSI.calculate(bars_1h)
-        vwap_above:    bool  = False,  # VWAP.calculate().position == "above"
-        stochrsi_k_1h: float = 50.0,  # StochRSI.calculate(bars_1h).k
+        bpr:           float = 0.5,     # BPR.from_candles() (0~1)
+        rsi_1h:        float = 50.0,    # RSI.calculate(bars_1h)
+        vwap_pos:      str   = "near",  # VWAP.calculate().position — "above" | "near" | "below"
+        stochrsi_k_1h: float = 50.0,    # StochRSI.calculate(bars_1h).k
     ) -> EnergyBalanceResult:
-        """롱/숏 에너지 균형 계산.
-
-        Args:
-            bpr:           매수 압박 비율 (0~1)
-            rsi_1h:        1시간봉 RSI (0~100)
-            vwap_above:    현재가가 VWAP 위에 있는지 여부
-            stochrsi_k_1h: 1시간봉 StochRSI K (0~100)
-        """
+        """롱/숏 에너지 균형 계산."""
         raw = (
-            bpr                   * 0.50 +
-            (rsi_1h / 100.0)      * 0.25 +
-            (0.15 if vwap_above else 0.0) +
+            bpr                     * 0.50 +
+            (rsi_1h / 100.0)        * 0.25 +
+            _VWAP_WEIGHT.get(vwap_pos, 0.075) +
             (stochrsi_k_1h / 100.0) * 0.10
         )
         long_ratio = max(0.05, min(0.95, raw))
-        long_pct   = int(long_ratio * 100)
-        short_pct  = 100 - long_pct
-
-        status_text, status_color = EnergyBalance._classify(long_pct)
-
+        long_pct   = int(round(long_ratio * 100))
         return EnergyBalanceResult(
             long_ratio=round(long_ratio, 4),
             long_pct=long_pct,
-            short_pct=short_pct,
-            status_text=status_text,
-            status_color=status_color,
+            short_pct=100 - long_pct,
         )
 
-    @staticmethod
-    def _classify(long_pct: int) -> tuple[str, str]:
-        """_energy_status() 로직 대응."""
-        if long_pct >= 70:
-            return "🔥 강한 상승 에너지 — 롱 에너지 최고조", _POSITIVE
-        if long_pct >= 58:
-            return "▲ 롱 에너지 우세 — 롱 엔진 진입 검토", _LIGHT_GREEN
-        if long_pct >= 45:
-            return "─ 에너지 균형 — 방향 확정 후 엔진 선택", _YELLOW
-        if long_pct >= 32:
-            return "▼ 숏 에너지 우세 — 숏 엔진 진입 검토", _ORANGE
-        return "❄ 강한 하락 에너지 — 숏 에너지 최고조", _NEGATIVE
-
+    @classmethod
+    def from_ind(cls, ind: dict) -> EnergyBalanceResult:
+        """get_ind(sym) dict에서 바로 계산 — 3열 각 패널 공용."""
+        return cls.calculate(
+            bpr=ind.get("bpr", 0.5),
+            rsi_1h=ind.get("rsi", 50.0),
+            vwap_pos=vwap_pos_from_label(ind.get("vwap", "")),
+            stochrsi_k_1h=ind.get("tf1h", {}).get("k", 50.0),
+        )

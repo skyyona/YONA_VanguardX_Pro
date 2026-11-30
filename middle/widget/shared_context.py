@@ -176,6 +176,27 @@ def set_chart_symbol(symbol: str) -> None:
         _data_mgr.set_chart_symbol(symbol)
 
 
+def engine_gates(symbol: str, mode: str, ind: dict) -> dict | None:
+    """3열 '엔진 판단'용 엔진 방향 게이트(G0·G2·G7.5) 판정 — data_manager.engine_gates 단일 정의.
+    매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 None — 엔진 판정 없이 에너지·장 단계만 표시."""
+    fn = getattr(_data_mgr, "engine_gates", None)
+    return fn(symbol, mode, ind) if fn is not None else None
+
+
+def funding_interval_hours(symbol: str) -> int:
+    """펀딩비 정산 간격(시간) — data_manager.funding_interval_hours 단일 정의.
+    매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 바이낸스 기본 8."""
+    fn = getattr(_data_mgr, "funding_interval_hours", None)
+    return fn(symbol) if fn is not None else 8
+
+
+def listing_age_hours(symbol: str) -> float | None:
+    """상장 후 경과 시간(시간), 미상이면 None — data_manager.listing_age_hours 단일 정의.
+    매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 None."""
+    fn = getattr(_data_mgr, "listing_age_hours", None)
+    return fn(symbol) if fn is not None else None
+
+
 def m4_use_macro() -> bool:
     """1열 Sort by와 이름이 같은 엔진 모드의 use_macro(G7.5 거시 게이트 적용 여부) — data_manager._m4_use_macro 단일 정의
     (1열 M4 준비 '거시차단'과 같은 기준). 매니저 없으면 False."""

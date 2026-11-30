@@ -1,7 +1,7 @@
 ﻿"""
 middle/col3_analysis_panels/comprehensive_analysis/recommended_leverage.py
-권장 레버리지 계산 — ATR%·에너지·L/S 비율 기반
-종합분석 패널 하단 "권장 레버리지" 표시에 사용
+권장 레버리지 계산 — ATR%·에너지·L/S 비율 기반 (3~15배, 경험식 — SL·유지증거금률과 무관)
+3열 종합분석 "권장 레버리지" 표시에 사용 (엔진 실제 레버리지는 모드 설정 — 함께 표시)
 """
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from dataclasses import dataclass
 
 @dataclass
 class LeverageRecommendation:
-    leverage:    int    # 권장 레버리지 (1~20)
-    grade:       str    # "안전" | "보통" | "위험"
+    leverage:    int    # 권장 레버리지 (3~15)
+    grade:       str    # "적정" | "주의" | "고위험" | "매우위험"
     color:       str    # 표시 색상
     reason:      str    # 선택 근거 설명
 
@@ -68,7 +68,7 @@ class RecommendedLeverage:
         elif long_pct > 70 or long_pct < 30:
             base = max(3, base - 1)
 
-        leverage = max(1, min(20, base))
+        leverage = base   # 3~15 (기준 3~15에서 보정은 최소 3까지만 내림)
 
         # 등급 분류
         if leverage >= 10:
