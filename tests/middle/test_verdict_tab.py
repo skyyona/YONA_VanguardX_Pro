@@ -85,7 +85,7 @@ def test_engine_gates_match_m4entry(dm):
         for (hk, htf), (ck, closes) in itertools.product(HTF.items(), CLOSES.items()):
             dm._ohlcv_cache["AUSDT"] = {"15m": _bars15(closes)}
             rsi15 = calc_rsi_series(closes, period=14)[-1]
-            g = dm.engine_gates("AUSDT", mode, dict(htf))
+            g = dm.engine_gates("AUSDT", mode, dict(htf, _player_keys=[]))   # G8 Player 판정 준비됨·태그 없음 (엔진 입력과 같음)
             assert g["mode"] == mode and g["leverage"] == StrategyLoader.load_or_default(mode).leverage
             for side in ("long", "short"):
                 reason = _engine(side, dict(htf), rsi15, mode)

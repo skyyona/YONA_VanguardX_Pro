@@ -11,7 +11,7 @@ from middle.widget.constants import *
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
 from middle.widget.shared_context import (bars_ready, fr_ready, get_ind, _live_ranking, get_ticker_info, get_player,
                                          get_listing_days, get_forecast, forecast_enabled, get_row,
-                                         engine_gates, funding_interval_hours, listing_age_hours)
+                                         engine_gates, funding_interval_hours, listing_age_hours, ind_ready)
 import middle.widget.shared_context as _ctx
 from middle.col3_analysis_panels.derivative_analysis.open_interest import OpenInterestPanel
 from middle.col3_analysis_panels.derivative_analysis.funding_rate import FundingRatePanel
@@ -598,6 +598,10 @@ class _Col3Mixin:
             return ("bar",)
         if kind == "box":
             return ("box", spec[1], tuple((ln[2], ln[3]) for ln in spec[2]))
+        if kind == "tag":
+            return ("tag", spec[5], spec[8])          # 🎯 가산 표시 유무 · 첫 줄 여백
+        if kind in ("msg", "split"):
+            return (kind,)
         return ("lev",)
 
     def _render_verdict_rows(self, specs: list) -> None:
@@ -605,7 +609,7 @@ class _Col3Mixin:
 
     def _render_rows(self, f: tk.Frame, specs: list, pool_attr: str) -> None:
         """줄 목록(spec)을 프레임에 그림 — 같은 모양의 줄은 위젯 재사용(글자·색·막대만 갱신), 모양이 바뀐 지점부터 다시 만듦.
-        3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool) 공용 (2026-11-29·30)."""
+        3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool)·Player Detection(_energy_pool) 공용 (2026-11-29·30·12-01)."""
         pool = getattr(self, pool_attr, None)
         if not pool or not pool[0][1].winfo_exists():
             # 처음·분석 패널 초기화(안내 문구) 뒤 — 프레임을 비우고 새로 시작
@@ -675,6 +679,56 @@ class _Col3Mixin:
                 lb.pack(fill="x", padx=padx)
                 labels.append(lb)
             return [shape, w, labels]
+        if kind == "tag":
+            # Player 태그 줄 — 이름·방향·(🎯 가산) + 강도 막대·% / 설명 (3열 Player Detection)
+            _, text, col, dtxt, dcol, bonus, pct, action, first = spec
+            w = tk.Frame(f, bg="#1A1A1A", pady=4)
+            w.pack(fill="x", padx=8, pady=(4 if first else 0, 0))
+            hdr = tk.Frame(w, bg="#1A1A1A")
+            hdr.pack(fill="x", padx=6, pady=(0, 2))
+            # RIGHT 먼저 pack → 막대 70px 공간 보장
+            l_pct = tk.Label(hdr, text=f"{pct}%", bg="#1A1A1A", fg=col, font=("Consolas", 8, "bold"), anchor="e")
+            l_pct.pack(side="right")
+            cv = tk.Canvas(hdr, bg="#252525", height=8, width=70, highlightthickness=0)
+            cv.pack(side="right", padx=(4, 4))
+            l_name = tk.Label(hdr, text=text, bg="#1A1A1A", fg=col, font=("Segoe UI", 9, "bold"), anchor="w")
+            l_name.pack(side="left")
+            l_dir = tk.Label(hdr, text=dtxt, bg="#1A1A1A", fg=dcol, font=("Segoe UI", 8, "bold"))
+            l_dir.pack(side="left")
+            if bonus:
+                tk.Label(hdr, text="  🎯 가산", bg="#1A1A1A", fg=ACCENT_BLUE,
+                         font=("Segoe UI", 7, "bold")).pack(side="left")
+            l_act = tk.Label(w, text=action, bg="#1A1A1A", fg=DIM_TEXT, font=("Segoe UI", 8), anchor="w",
+                             wraplength=240, justify="left")
+            l_act.pack(fill="x", padx=6, pady=(0, 4))
+            entry = [shape, w, [l_name, l_dir, l_pct, l_act], cv, (pct / 100.0, col)]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_tag_bar(en))
+            return entry
+        if kind == "msg":
+            # 복수 플레이어 통합 메시지 상자
+            _, text, fg = spec
+            w = tk.Label(f, text=text, bg="#161B2E", fg=fg, font=("Segoe UI", 8, "bold"),
+                         wraplength=200, justify="center", pady=5)
+            w.pack(fill="x", padx=8, pady=(0, 2))
+            return [shape, w, [w]]
+        if kind == "split":
+            # 에너지 균형 분할 바 — 롱 % · 막대 · 숏 % · 우세 차이
+            _, lp, sp, lr, dtxt, dcol = spec
+            w = tk.Frame(f, bg=DARK_PANEL, pady=3)
+            w.pack(fill="x", padx=8, pady=(0, 5))
+            l_dom = tk.Label(w, text=dtxt, bg=DARK_PANEL, fg=dcol, font=("Consolas", 8, "bold"))
+            l_dom.pack(side="right", padx=(4, 2))
+            l_s = tk.Label(w, text=f"숏 {sp}%", bg=DARK_PANEL, fg=NEGATIVE, font=("Consolas", 8, "bold"),
+                           width=6, anchor="e")
+            l_s.pack(side="right")
+            l_l = tk.Label(w, text=f"롱 {lp}%", bg=DARK_PANEL, fg=POSITIVE, font=("Consolas", 8, "bold"),
+                           width=6, anchor="w")
+            l_l.pack(side="left")
+            cv = tk.Canvas(w, bg="#1A1A1A", height=10, highlightthickness=0)
+            cv.pack(side="left", fill="x", expand=True, padx=(3, 3))
+            entry = [shape, w, [l_l, l_s, l_dom], cv, lr]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_split_bar(en))
+            return entry
         # 권장 레버리지 줄 — 글자 2개(권장·엔진 설정) + 안전 구간 막대
         _, text, eng_text, eng_col, safe = spec
         w = tk.Frame(f, bg=DARK_PANEL)
@@ -704,6 +758,22 @@ class _Col3Mixin:
         elif kind == "box":
             for lb, ln in zip(entry[2], spec[2]):
                 lb.configure(text=ln[0], fg=ln[1])
+        elif kind == "tag":
+            l_name, l_dir, l_pct, l_act = entry[2]
+            l_name.configure(text=spec[1], fg=spec[2])
+            l_dir.configure(text=spec[3], fg=spec[4])
+            l_pct.configure(text=f"{spec[6]}%", fg=spec[2])
+            l_act.configure(text=spec[7])
+            entry[4] = (spec[6] / 100.0, spec[2])
+            self._draw_tag_bar(entry)
+        elif kind == "msg":
+            entry[2][0].configure(text=spec[1], fg=spec[2])
+        elif kind == "split":
+            entry[2][0].configure(text=f"롱 {spec[1]}%")
+            entry[2][1].configure(text=f"숏 {spec[2]}%")
+            entry[2][2].configure(text=spec[4], fg=spec[5])
+            entry[4] = spec[3]
+            self._draw_split_bar(entry)
         elif kind == "lev":
             entry[2][0].configure(text=spec[1])
             entry[2][1].configure(text=spec[2], fg=spec[3])
@@ -724,6 +794,41 @@ class _Col3Mixin:
         filled = int(w * min(max(ratio, 0.0), 1.0))
         if filled > 0:
             cv.create_rectangle(0, 1, filled, 9, fill=col, outline="")
+
+    @staticmethod
+    def _draw_tag_bar(entry: list) -> None:
+        """Player 태그 강도 막대 (0~1, 높이 8)."""
+        cv, (ratio, col) = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 2:
+            return
+        cv.create_rectangle(0, 0, w, 8, fill="#252525", outline="")
+        filled = int(w * ratio)
+        if filled > 0:
+            cv.create_rectangle(0, 1, filled, 7, fill=col, outline="")
+
+    @staticmethod
+    def _draw_split_bar(entry: list) -> None:
+        """에너지 균형 분할 막대 — 왼쪽 롱(초록)·오른쪽 숏(빨강), 경계선."""
+        cv, lr = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 4:
+            return
+        lp = int(w * lr)
+        cv.create_rectangle(0, 0, w, 10, fill="#1E1E1E", outline="")
+        if lp > 0:
+            cv.create_rectangle(0, 1, lp, 9, fill=POSITIVE, outline="")
+            cv.create_rectangle(1, 1, max(2, lp - 1), 3, fill="#FFFFFF", outline="", stipple="gray50")
+        if lp < w:
+            cv.create_rectangle(lp, 1, w, 9, fill=NEGATIVE, outline="")
+        if 0 < lp < w:
+            cv.create_line(lp, 0, lp, 10, fill="#FFFFFF", width=1)
 
     @staticmethod
     def _draw_lev_bar(entry: list) -> None:
@@ -795,7 +900,7 @@ class _Col3Mixin:
         if gates is None:
             hdr = f"엔진 판단 · {self._sort_mode}는 엔진 모드 아님 — 에너지·장 단계 참고"
         else:
-            hdr = f"엔진 판단 · {gates['mode']} 모드 기준 (방향 고정·15m RSI·거시 반영, 그 외 조건 별도)"
+            hdr = f"엔진 판단 · {gates['mode']} 모드 기준 (방향·15m RSI·거시·금지 항목 반영, 그 외 별도)"
         rec = self._rec_leverage(ind)
         atr = ind.get("atr", 2.0)
         if gates is None:
@@ -818,11 +923,11 @@ class _Col3Mixin:
 
     @staticmethod
     def _engine_status(phase: str, long_r: float, gates: dict | None = None):
-        """→ (long_stat, long_col, short_stat, short_col) — 에너지·장 단계 판단 + 엔진 방향 게이트(G0·G2·G7.5) 차단.
+        """→ (long_stat, long_col, short_stat, short_col) — 에너지·장 단계 판단 + 엔진 방향 게이트(G0·G2·G7.5·G8) 차단.
         장 단계 = 1열 '추세 단계' 7가지(▲▲ 상승 진행·▲! 급등 진행·▲ 상승 초기·▼▼ 하락 진행·▼! 급락 진행·▼ 하락 초기·⟳ 전환 대기).
         기존: 실제 장 단계와 맞지 않는 키워드(상승 과열·하락 과매도·상승/하락 전환)로 급등·급락 경계가 동작하지 않았고,
         하락 장에서 롱 ✅ 억제가 없었으며, 엔진이 막는 방향에도 ✅ 표시 (2026-11-29 F1~F3·F7)."""
-        pct = int(long_r * 100)
+        pct = int(round(long_r * 100))       # 에너지 패널·EnergyBalance.long_pct와 같은 반올림 (기존 int 절삭 — 0.58 → 57, H2)
         sct = 100 - pct
         up, down = phase.startswith("▲"), phase.startswith("▼")
 
@@ -1126,152 +1231,97 @@ class _Col3Mixin:
         return (data[8], data[9]) if data else ("", DIM_TEXT)
 
     # ─── Col 4: Player Detection 상세 + 에너지 ────────────────
+    # 줄 목록(spec)을 만든 뒤 공용 _render_rows가 그린다 — 같은 모양의 줄은 위젯 재사용 (2026-12-01 H7, 기존 매번 전체 삭제·재생성)
     def _refresh_energy(self) -> None:
-        for w in self._energy_f.winfo_children():
-            w.destroy()
-
-        sym    = self._sel_var.get()
-        ind    = get_ind(sym)
-        long_r = self._calc_energy(ind)
-        long_p = int(long_r * 100)
-        short_p = 100 - long_p
+        sym = self._sel_var.get()
+        ind = get_ind(sym)
+        if not ind.get("_data_ready", True):
+            # 데이터 준비 전(_simple_ind·_default_ind) — 기본값(롱숏 50%·BPR 0.5 등)으로 '플레이어 없음'·에너지 50/50을 표시하지 않음 (H1)
+            self._render_rows(self._energy_f, [
+                ("label", "⚠ 데이터 준비 중 — 상세 갱신 후 Player 판정·에너지 균형 표시",
+                 ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2))], "_energy_pool")
+            return
+        specs: list = []
 
         # Player Detection — 1열 행 배경·Sharp 점수와 같은 결과 (data_manager.get_player 단일 정의)
         _det  = get_player(sym)
         _tags = list(_det.tags) if _det else []
+        _ready = ind_ready(sym)     # 롱숏·FR 실제 수신 (Sharp 채점 준비와 같은 기준)
 
-        # ── Sort by="Sharp rise"/"Sharp decline" 모드: Player 가산점(+2점, 절단 전 전체 태그 기준) 요약 + 태그 우선 배치 ──
+        # ── Sort by="Sharp rise"/"Sharp decline" 모드: Player 가산점(+2점) — 1열 스코어러 채점 결과 그대로 (H4) ──
         _is_rise_mode    = self._sort_mode == "Sharp rise"
         _is_decline_mode = self._sort_mode == "Sharp decline"
         #   가산 태그 = 각 스코어러 PLAYER_KEYS (rise: 'FR-' 제외 · decline: 롱비율·FR 조건 태그 3개 제외 — 점수와 같은 집합)
         _bonus_keys = SharpRiseScorer.PLAYER_KEYS if _is_rise_mode else SharpDeclineScorer.PLAYER_KEYS
         if _is_rise_mode or _is_decline_mode:
-            _has_bonus_tag = bool(_det and _bonus_keys.intersection(_det.keys))
-            _bonus_col = POSITIVE if _has_bonus_tag else DIM_TEXT
-            _bonus_txt = "✅ +2/2점" if _has_bonus_tag else "— 0/2점"
-            sum_f = tk.Frame(self._energy_f, bg=DARK_PANEL)
-            sum_f.pack(fill="x", padx=8, pady=(4, 2))
-            tk.Label(sum_f, text=f"🎯 {self._sort_mode} Player 가산점", bg=DARK_PANEL, fg=ACCENT_BLUE,
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
-            tk.Label(sum_f, text=f"  {_bonus_txt}", bg=DARK_PANEL, fg=_bonus_col,
-                     font=("Consolas", 8, "bold"), anchor="w").pack(side="left")
-            tk.Frame(self._energy_f, bg="#2A2A2A", height=1).pack(fill="x", padx=8, pady=(2, 2))
+            res = (SharpRiseScorer if _is_rise_mode else SharpDeclineScorer).calc_score(sym)
+            _hit = ""
+            if not res["ready"]:
+                # 롱숏·FR 미수신 — 1열은 자격 미달로 채점하지 않으므로 가산점도 표시하지 않음 (기존: 기본값 태그로 ✅ +2)
+                _bonus_txt, _bonus_col = "— 채점 보류 (롱숏·펀딩비 미수신)", DIM_TEXT
+            elif res["scores"]["player"]:
+                _bonus_txt, _bonus_col = f"✅ +{res['scores']['player']}/2점", POSITIVE
+                _hit = "·".join(k for k in (_det.keys if _det else []) if k in _bonus_keys)   # 가산 근거 태그
+            else:
+                _bonus_txt, _bonus_col = "— 0/2점", DIM_TEXT
+            specs.append(self._row(
+                self._seg(f"🎯 {self._sort_mode} Player 가산점", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
+                self._seg(f"  {_bonus_txt}", _bonus_col, ("Consolas", 8, "bold"), anchor="w"),
+                self._seg(f"  {_hit}" if _hit else "", POSITIVE, ("Segoe UI", 8), anchor="w"), padx=8, pady=(4, 2)))
+            specs.append(("sep", "#2A2A2A", 8, (2, 2)))
             _tags.sort(key=lambda t: 0 if t.tag_key in _bonus_keys else 1)
-        _bonus_texts = {t.tag_text for t in _tags if t.tag_key in _bonus_keys}   # 가산 대상 태그 (🎯 가산 표시)
+
+        # ── 엔진 G8 Player 금지 항목 (청산 헌터·FOMO 극단·세력 매집) — 엔진과 같은 판정 (P1) ──
+        gates = engine_gates(sym, self._sort_mode, ind)
+        if gates:
+            pl, ps = gates.get("player_long"), gates.get("player_short")
+            if pl and pl == ps:
+                specs.append(("label", f"⛔ 엔진 롱·숏 금지 · {pl} · {gates['mode']}", NEGATIVE,
+                              ("Segoe UI", 8, "bold"), 10, (4, 2)))
+            else:
+                for side, why in (("롱", pl), ("숏", ps)):
+                    if why:
+                        specs.append(("label", f"⛔ 엔진 {side} 금지 · {why} · {gates['mode']}", NEGATIVE,
+                                      ("Segoe UI", 8, "bold"), 10, (4, 2)))
 
         # ── Player Detection 상세 ─────────────────────────────
-        if not _tags:
-            no_f = tk.Frame(self._energy_f, bg=DARK_PANEL, pady=8)
-            no_f.pack(fill="x", padx=8)
-            tk.Label(no_f, text="─  감지된 주요 플레이어 없음",
-                     bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=4)
-            tk.Label(no_f, text="소매 투자자 중심 거래 진행 중",
-                     bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=4, pady=(2, 0))
-            tk.Label(no_f, text="→ 추세 단계 기준으로 엔진 방향 판단 권장",
-                     bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(
-                         fill="x", padx=4, pady=(1, 4))
+        if not _ready:
+            # 롱숏·FR 조회 실패·미수신 — 기본값(50%·0%)으로 만든 '플레이어 없음'을 표시하지 않음 (H1)
+            specs.append(("label", "⚠ 롱숏·펀딩비 미수신 — Player 판정 보류", ORANGE, ("Segoe UI", 8, "bold"), 12, (8, 1)))
+            specs.append(("label", "수신 후 다음 갱신에 표시", DIM_TEXT, ("Segoe UI", 8), 12, (1, 4)))
+        elif not _tags:
+            specs.append(("label", "─  감지된 주요 플레이어 없음", DIM_TEXT, ("Segoe UI", 9), 12, (8, 0)))
+            specs.append(("label", "소매 투자자 중심 거래 진행 중", DIM_TEXT, ("Segoe UI", 8), 12, (2, 0)))
+            specs.append(("label", "→ 추세 단계 기준으로 엔진 방향 판단 권장", DIM_TEXT, ("Segoe UI", 8, "bold"), 12, (1, 12)))
         else:
             for i, tag in enumerate(_tags):
-                tag_text, tag_color, strength_pct = tag.tag_text, tag.tag_color, tag.strength_pct
                 if i > 0:
-                    tk.Frame(self._energy_f, bg="#2A2A2A", height=1).pack(
-                        fill="x", padx=12, pady=(2, 2))
-                item_f = tk.Frame(self._energy_f, bg="#1A1A1A", pady=4)
-                item_f.pack(fill="x", padx=8, pady=(4 if i == 0 else 0, 0))
-
-                # 플레이어명 + 방향 + mini Canvas 강도 바 + %
+                    specs.append(("sep", "#2A2A2A", 12, (2, 2)))
                 dir_txt, dir_col = self._player_direction(tag)
-
-                hdr_f = tk.Frame(item_f, bg="#1A1A1A")
-                hdr_f.pack(fill="x", padx=6, pady=(0, 2))
-                # RIGHT 먼저 pack → bar 70px 공간 보장
-                tk.Label(hdr_f, text=f"{strength_pct}%", bg="#1A1A1A", fg=tag_color,
-                         font=("Consolas", 8, "bold"), anchor="e").pack(side="right")
-                bar_cv = tk.Canvas(hdr_f, bg="#252525", height=8, width=70,
-                                   highlightthickness=0)
-                bar_cv.pack(side="right", padx=(4, 4))
-                # LEFT 나중에 pack → 남은 공간 채움
-                tk.Label(hdr_f, text=tag_text, bg="#1A1A1A", fg=tag_color,
-                         font=("Segoe UI", 9, "bold"), anchor="w").pack(side="left")
-                tk.Label(hdr_f, text=f"  {dir_txt}", bg="#1A1A1A", fg=dir_col,
-                         font=("Segoe UI", 8, "bold")).pack(side="left")
-                if (_is_rise_mode or _is_decline_mode) and tag_text in _bonus_texts:
-                    tk.Label(hdr_f, text="  🎯 가산", bg="#1A1A1A", fg=ACCENT_BLUE,
-                             font=("Segoe UI", 7, "bold")).pack(side="left")
-                ratio = strength_pct / 100.0
-                def _bar_draw(event=None, cv=bar_cv, r=ratio, c=tag_color):
-                    cv.delete("all")
-                    w = cv.winfo_width()
-                    if w < 2: return
-                    filled = int(w * r)
-                    cv.create_rectangle(0, 0, w, 8, fill="#252525", outline="")
-                    if filled > 0:
-                        cv.create_rectangle(0, 1, filled, 7, fill=c, outline="")
-                bar_cv.bind("<Configure>", _bar_draw)
-                bar_cv.after(15, _bar_draw)
-
-                # 시장 구조 메시지 (활동 유형·강도·지속성)
-                tk.Label(item_f, text=tag.action, bg="#1A1A1A", fg=DIM_TEXT,
-                         font=("Segoe UI", 8), anchor="w",
-                         wraplength=240).pack(fill="x", padx=6, pady=(0, 4))
+                bonus = (_is_rise_mode or _is_decline_mode) and tag.tag_key in _bonus_keys
+                specs.append(("tag", tag.tag_text, tag.tag_color, f"  {dir_txt}", dir_col, bonus,
+                              tag.strength_pct, tag.action, i == 0))
 
             # 복수 플레이어 통합 메시지 — 절단 전 전체 태그 키 기준 (표시는 상위 4개)
             if len(_det.keys) >= 2:
                 cmb_msg, cmb_col = self._player_combined_msg(_det.keys)
                 if cmb_msg:
-                    tk.Frame(self._energy_f, bg="#333333", height=1).pack(
-                        fill="x", padx=8, pady=(6, 2))
-                    tk.Label(self._energy_f, text=cmb_msg,
-                             bg="#161B2E", fg=cmb_col,
-                             font=("Segoe UI", 8, "bold"),
-                             wraplength=200, justify="center",
-                             pady=5).pack(fill="x", padx=8, pady=(0, 2))
+                    specs.append(("sep", "#333333", 8, (6, 2)))
+                    specs.append(("msg", cmb_msg, cmb_col))
 
-        # ── 에너지 균형 (단일 분할 바) ─────────────────────────
-        tk.Frame(self._energy_f, bg="#2A2A2A", height=1).pack(
-            fill="x", padx=8, pady=(6, 0))
-        tk.Label(self._energy_f, text="⚡ 에너지 균형",
-                 bg=DARK_PANEL, fg=ACCENT_BLUE,
-                 font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=10, pady=(4, 2))
-
-        diff    = long_p - short_p
-        dom_col = POSITIVE if diff > 0 else NEGATIVE
-        dom_txt = f"▲ +{abs(diff)}%p" if diff > 0 else f"▼ +{abs(diff)}%p"
-
-        eb_row = tk.Frame(self._energy_f, bg=DARK_PANEL, pady=3)
-        eb_row.pack(fill="x", padx=8, pady=(0, 5))
-
-        # RIGHT 먼저 pack → canvas가 중간 공간 채움
-        tk.Label(eb_row, text=dom_txt, bg=DARK_PANEL, fg=dom_col,
-                 font=("Consolas", 8, "bold")).pack(side="right", padx=(4, 2))
-        tk.Label(eb_row, text=f"숏 {short_p}%", bg=DARK_PANEL, fg=NEGATIVE,
-                 font=("Consolas", 8, "bold"), width=6, anchor="e").pack(side="right")
-        # LEFT
-        tk.Label(eb_row, text=f"롱 {long_p}%", bg=DARK_PANEL, fg=POSITIVE,
-                 font=("Consolas", 8, "bold"), width=6, anchor="w").pack(side="left")
-        # 분할 바 캔버스 (중간 공간 채움)
-        eb_cv = tk.Canvas(eb_row, bg="#1A1A1A", height=10, highlightthickness=0)
-        eb_cv.pack(side="left", fill="x", expand=True, padx=(3, 3))
-
-        def _draw_split(e=None, cv=eb_cv, lr=long_r):
-            cv.delete("all"); w = cv.winfo_width()
-            if w < 4: return
-            lp = int(w * lr)
-            cv.create_rectangle(0, 0, w, 10, fill="#1E1E1E", outline="")
-            if lp > 0:
-                cv.create_rectangle(0, 1, lp, 9, fill=POSITIVE, outline="")
-                cv.create_rectangle(1, 1, max(2, lp-1), 3,
-                                    fill="#FFFFFF", outline="", stipple="gray50")
-            if lp < w:
-                cv.create_rectangle(lp, 1, w, 9, fill=NEGATIVE, outline="")
-            if 0 < lp < w:
-                cv.create_line(lp, 0, lp, 10, fill="#FFFFFF", width=1)
-
-        eb_cv.bind("<Configure>", _draw_split)
-        eb_cv.after(15, _draw_split)
+        # ── 에너지 균형 (단일 분할 바) — 롱·숏 %는 반올림 (EnergyBalance 단일 정의, H2) ──
+        eb = EnergyBalance.from_ind(ind)
+        diff = eb.long_pct - eb.short_pct
+        if diff > 0:
+            dom_txt, dom_col = f"▲ +{diff}%p", POSITIVE
+        elif diff < 0:
+            dom_txt, dom_col = f"▼ +{-diff}%p", NEGATIVE
+        else:
+            dom_txt, dom_col = "─ 0%p", DIM_TEXT          # 50/50 중립 (기존 '▼ +0%p' 빨강, H3)
+        specs.append(("sep", "#2A2A2A", 8, (6, 0)))
+        specs.append(("label", "⚡ 에너지 균형", ACCENT_BLUE, ("Segoe UI", 9, "bold"), 10, (4, 2)))
+        specs.append(("split", eb.long_pct, eb.short_pct, eb.long_ratio, dom_txt, dom_col))
+        self._render_rows(self._energy_f, specs, "_energy_pool")
 
     # ─── Player Detection 방향 표시 ──────────────────────────
     @staticmethod
@@ -1287,26 +1337,28 @@ class _Col3Mixin:
     @staticmethod
     def _player_combined_msg(keys: list) -> tuple:
         """복수 플레이어 통합 메시지 — keys: 절단 전 전체 태그 키(TagDetectionResult.keys).
-        상승·하락 태그가 함께 있으면 혼재 경고, 한쪽만 있을 때만 조합·복수 메시지 (태그 키 정확 일치)."""
+        상승·하락 태그가 함께 있으면 혼재 경고, 한쪽만 있을 때만 조합·복수 메시지 (태그 키 정확 일치).
+        상황 설명만 표시 — 엔진 진입 권장 문구 없음 (2026-12-01 P1: 청산 헌터 등 엔진 G8 금지 상황에도 '숏 엔진 즉시 진입' 권장).
+        엔진 금지 여부는 Player 탭 '⛔ 엔진 … 금지' 줄 (engine_gates G8)"""
         if len(keys) < 2:
             return None, None
         ks = set(keys)
         up = len(ks & TagDetector.RISE_KEYS)
         dn = len(ks & TagDetector.DECLINE_KEYS)
         if up and dn:
-            return "상승·하락 플레이어 혼재\n→ 방향 확인 전 진입 보류 권장", ORANGE
+            return "상승·하락 플레이어 혼재\n→ 방향 신호 상충", ORANGE
         if "세력 매집" in ks and ks & {"고래 매수", "기관 유입"}:
-            return "세력 + 대형 자금 동시 매집\n→ 가장 강력한 상승 신호 — 롱 엔진 즉시 진입 강력 권장", POSITIVE
+            return "세력 + 대형 자금 동시 매집\n→ 강한 상승 신호", POSITIVE
         if {"세력 분산", "청산 헌터"} <= ks:
-            return "세력 이탈 + 청산 헌터 동시 활동\n→ 강한 하락 압력 — 숏 엔진 즉시 진입 강력 권장", NEGATIVE
+            return "세력 이탈 + 청산 헌터 동시 활동\n→ 강한 하락 압력", NEGATIVE
         if {"FOMO 극단", "FR+ 과열"} <= ks:
-            return "개인 FOMO + 펀딩비 과열 이중 경고\n→ 상승 말기 역추세 — 숏 엔진 역발상 검토", ORANGE
+            return "FOMO + 펀딩비 과열 이중 경고\n→ 상승 말기 과열", ORANGE
         if {"FR-", "세력 매집"} <= ks:
-            return "펀딩비 반전 + 세력 매집 이중 상승 신호\n→ 롱 엔진 강력 추천", POSITIVE
+            return "펀딩비 반전 + 세력 매집\n→ 이중 상승 신호", POSITIVE
         if {"롱 스퀴즈", "청산 헌터"} <= ks:
-            return "롱 스퀴즈 + 청산 헌터 이중 하락 신호\n→ 숏 엔진 즉시 진입 최적 타이밍", NEGATIVE
+            return "롱 스퀴즈 + 청산 헌터\n→ 이중 하락 신호", NEGATIVE
         if up >= 2:
-            return "복수 상승 플레이어 동시 활동\n→ 롱 에너지 복합 확인 — 롱 엔진 진입 권장", POSITIVE
+            return "복수 상승 플레이어 동시 활동\n→ 롱 에너지 복합 확인", POSITIVE
         if dn >= 2:
-            return "복수 하락 플레이어 동시 활동\n→ 숏 에너지 복합 확인 — 숏 엔진 진입 권장", NEGATIVE
+            return "복수 하락 플레이어 동시 활동\n→ 숏 에너지 복합 확인", NEGATIVE
         return None, None

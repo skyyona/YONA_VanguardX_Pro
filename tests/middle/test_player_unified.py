@@ -5,6 +5,8 @@ Player 가산점(+2)·3열 Player 가산점 표시가 같은 결과를 쓰는지
 - 가산점은 절단 전 전체 태그 기준 (표시용 상위 4개 절단과 무관)
 - 랭킹 풀 전 심볼 대상 (상세 갱신 여부와 무관)
 """
+import threading
+import time
 import tkinter as tk
 
 import pytest
@@ -82,6 +84,11 @@ def test_col3_energy_player_bonus_matches_scorer(dm):
         pytest.skip("Tk 디스플레이 없음")
     root.withdraw()
     try:
+        # 롱숏·FR 수신 (ind_ready) — 미수신이면 3열은 '채점 보류' 표시 (2026-12-01 H4, 1열 자격 미달과 같은 기준)
+        _ts = time.time()
+        for v in dm._ind_cache.values():
+            v.update(_data_ready=True, _ls_ts=_ts, _fr_ts=_ts)
+        dm._lock, dm._ohlcv_cache = threading.Lock(), {}   # 엔진 판단(engine_gates) — 15m 봉 없음
         cases = [("Sharp rise", "CUTUSDT"), ("Sharp decline", "WSELLUSDT"), ("Sharp rise", "HUNTUSDT")]
         for mode, sym in cases:
             p = MiddlePanel.__new__(MiddlePanel)

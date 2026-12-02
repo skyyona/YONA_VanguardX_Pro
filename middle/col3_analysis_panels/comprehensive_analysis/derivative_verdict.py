@@ -46,8 +46,10 @@ class DerivativeVerdictPanel:
 
         # ① 파생 요약 라인
         oi_txt   = f"OI(10분) {oi_change_pct:+.1f}%"   # 10분 OI 변화 — Sharp·4TF·Newly 'OI(1h)'와 구분
+        # 태그 이름 전체 (기존 앞 두 단어 절단 — '🐋 고래 매도'가 '🐋 고래'로 잘려 매수·매도 구분 불가, 2026-12-01 H6)
+        # 줄 길이 때문에 강도순 2개까지, 나머지는 '외 N'
         player_txt = (
-            "·".join(" ".join(t[0].split()[:2]) for t in player_tags)
+            "·".join(t[0] for t in player_tags[:2]) + (f" 외 {len(player_tags) - 2}" if len(player_tags) > 2 else "")
             if player_tags else "세력 감지 없음"
         )
         if oi_change_pct > 5:

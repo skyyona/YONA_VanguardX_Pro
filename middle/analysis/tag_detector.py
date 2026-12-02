@@ -4,7 +4,7 @@ Player Detection 태그 감지 — 시장 데이터 기반 세력/고래/FOMO �
 _refresh_energy() 패널 / Sharp rise·decline 스코어러 s_player 항목에 연동
 
 태그 감지 규칙 (현재 가용 공개 API 기반):
-  FR·OI·L/S비율·VSS·BPR·ATR 조합으로 8종 태그 추론
+  FR·OI·L/S비율·VSS·BPR·ATR 조합으로 10종 태그 추론
 """
 from __future__ import annotations
 
@@ -19,14 +19,14 @@ _LIGHT_GREEN = _LGR
 
 # ── 태그별 UI 정보 (action 설명·색상) — 3열 에너지 패널 문구 단일 정의 ──────
 _TAG_META: dict[str, tuple[str, str]] = {
-    "세력 매집":   ("가격 횡보 속 대규모 포지션 지속 누적 중",        _POSITIVE),
-    "세력 분산":   ("상승 구간 내 보유 물량 단계적 분산 진행",         _NEGATIVE),
-    "고래 매수":   ("대형 단일 체결 — 즉각적 매수 압력 발생",          _POSITIVE),
-    "고래 매도":   ("대형 단일 체결 — 즉각적 매도 압력 발생",          _NEGATIVE),
-    "기관 유입":   ("기관급 롱 비율 급증 — 중기 자금 유입 진행 중",    _ACCENT_BLUE),
+    "세력 매집":   ("가격 횡보 속 OI(10분) 급증·거래량 증가 — 포지션 매집 추정", _POSITIVE),
+    "세력 분산":   ("가격 5%+ 상승 중 OI(10분) 감소 — 보유 물량 분산 추정", _NEGATIVE),
+    "고래 매수":   ("거래량 급증 + 매수 체결 우세 — 강한 매수 압력",    _POSITIVE),
+    "고래 매도":   ("거래량 급증 + 매도 체결 우세 — 강한 매도 압력",    _NEGATIVE),
+    "기관 유입":   ("롱 65%+ · OI(10분) 급증 · FR 중립 — 신규 롱 자금 유입 추정", _ACCENT_BLUE),
     "롱 스퀴즈":   ("롱 포지션 극단 과밀 — 강제 청산 연쇄 위험 누적",  _NEGATIVE),
-    "청산 헌터":   ("롱 청산 구간 세력 집중 활동 포착 중",             _NEGATIVE),
-    "FOMO 극단":   ("개인 롱 극단 쏠림 — 90%+ 과밀 누적 상태",        _ORANGE),
+    "청산 헌터":   ("롱 80%+ 과밀 + 고변동(ATR 3%+) — 롱 청산 유도 위험", _NEGATIVE),
+    "FOMO 극단":   ("롱 85%+ 극단 쏠림 + 펀딩비 과열",                _ORANGE),
     "FR-":         ("숏 과밀 — 음수 펀딩비로 상방 압박 형성 중",       _LIGHT_GREEN),
     "FR+ 과열":    ("롱 과밀 — 펀딩비 과열로 비용 압박 강함",          _ORANGE),
 }

@@ -163,9 +163,9 @@ def test_energy_combined_msg_counts_whale_sell(monkeypatch, root):
     p._refresh_energy()
     texts = [t for t, _ in _labels(p._energy_f)]
     assert "🐋 고래 매도" in texts and "💰 FR+ 과열" in texts
-    assert "대형 단일 체결 — 즉각적 매도 압력 발생" in texts       # 문구 = TagDetector 단일 정의
+    assert "거래량 급증 + 매도 체결 우세 — 강한 매도 압력" in texts       # 문구 = TagDetector 단일 정의 (2026-12-01 H5 규칙 일치)
     assert "  숏 우세" in texts and "  주의" in texts
-    assert "복수 하락 플레이어 동시 활동\n→ 숏 에너지 복합 확인 — 숏 엔진 진입 권장" in texts
+    assert "복수 하락 플레이어 동시 활동\n→ 숏 에너지 복합 확인" in texts   # 엔진 진입 권장 없음 (2026-12-01 P1)
 
 
 # ── E: 종합분석 파생 판정 줄 — 에너지 패널과 같은 Player 판정 ──────────────────
@@ -176,4 +176,4 @@ def test_verdict_derivative_line_uses_shared_player(monkeypatch, root):
     p._verdict_f, p._sel_var, p._sort_mode = tk.Frame(root), tk.StringVar(root, "WUSDT"), "Volatility"
     p._refresh_verdict()
     line = [t for t, _ in _labels(p._verdict_f) if t.startswith("OI(")]
-    assert line == ["OI(10분) +0.0%·💰 FR+·🐋 고래"]   # OI 기간 표기 (2026-11-29 — Sharp·4TF·Newly OI(1h)와 구분)            # 강도순 · 상세 갱신 저장값(청산 헌터) 아님
+    assert line == ["OI(10분) +0.0%·💰 FR+ 과열·🐋 고래 매도"]   # 태그 이름 전체 (2026-12-01 H6 — 기존 '🐋 고래' 절단)   # OI 기간 표기 (2026-11-29 — Sharp·4TF·Newly OI(1h)와 구분)            # 강도순 · 상세 갱신 저장값(청산 헌터) 아님

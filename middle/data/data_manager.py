@@ -103,6 +103,8 @@ from bottom_engine.strategy.rsi_divergence import calc_rsi_series
 from bottom_engine.strategy_settings.strategy_loader import StrategyLoader
 from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, MODE_CONFIG
 from bottom_engine.engine_core.sl_calculator import SLCalculator
+from bottom_engine.models import PositionSide, ProhibitionFlags
+from bottom_engine.prohibition_settings.prohibition_filter import ProhibitionFilter
 
 from middle.col3_analysis_panels.technical_analysis.rsi import RSI
 from middle.col3_analysis_panels.technical_analysis.bpr import BPR
@@ -669,10 +671,11 @@ class MiddleDataManager:
         return cfg.k_long_max, cfg.k_short_min
 
     def engine_gates(self, symbol: str, mode: str, ind: dict) -> dict | None:
-        """3열 '엔진 판단' 줄용 — 1열 Sort by와 이름이 같은 엔진 모드 기준, M4Entry 게이트 중 진입 방향을 막는 3개를
+        """3열 '엔진 판단' 줄용 — 1열 Sort by와 이름이 같은 엔진 모드 기준, M4Entry 게이트 중 진입 방향을 막는 4개를
         엔진과 같은 계산·순서로 판정 (2026-11-29): G0 모드 방향 고정 → G2 15m 마감 봉 19개 RSI(14) 50 기준
-        (trading_engine: 봉 부족이면 50 → 양쪽 통과) → G7.5 거시 순점수(use_macro 모드).
-        mode·ind = 화면(3열)이 쓰는 Sort by 모드·지표. 반환 {"mode", "leverage"(모드 설정), "long"·"short": 차단 사유 또는 None}.
+        (trading_engine: 봉 부족이면 50 → 양쪽 통과) → G7.5 거시 순점수(use_macro 모드)
+        → G8 절대 금지 필터(ProhibitionFilter — 엔진과 같은 함수, 2026-12-01 청산 헌터 등 금지 항목에도 ✅가 나오던 문제).
+        mode·ind = 화면(3열)이 쓰는 Sort by 모드·지표. 반환 {"mode", "leverage"(모드 설정), "long"·"short": 차단 사유 또는 None, "player_long"·"player_short"}.
         엔진 모드가 아니면(Pending Listing) None.
         G1 다이버전스·G4 ATR·G6 등급 등 다른 게이트는 판정하지 않음 — 차단 없음이 진입 보장은 아님 (설정은 읽기만)."""
         if mode not in MODE_CONFIG:
@@ -687,6 +690,18 @@ class MiddleDataManager:
             if _r:
                 rsi15 = _r[-1]
         mac = engine_macro_score(ind) if p.use_macro else None
+        # G8 절대 금지 필터 — 엔진과 같은 함수·설정·입력 (상장일 _days_listed · clamp된 SL). 보유 포지션은 없다고 보고 판정
+        # (반대 포지션 보유 중 동시 진입 금지는 3열 판단 대상 아님). Player 탭용은 Player 태그 항목 3개만 켠 사본으로 따로 판정
+        sl_used, _ = SLCalculator.clamp(p.stop_loss, p.trail_stop, p.leverage, mmr=p.mmr)
+        days = ind.get("_days_listed", 9999)
+        pf = p.prohibition
+        player_flags = ProhibitionFlags(common_hunter=pf.common_hunter, long_fomo=pf.long_fomo,
+                                        short_accum=pf.short_accum, long_short_open=False, short_long_open=False)
+
+        def _g8(flags: ProhibitionFlags, is_long: bool) -> str | None:
+            r = ProhibitionFilter.check(flags, PositionSide.LONG if is_long else PositionSide.SHORT, ind,
+                                        days_listed=days, sl_used=sl_used)
+            return f"{r.reason.split(' — ')[0].replace('Player Detection ', '')} (G8)" if r.blocked else None
 
         def _block(is_long: bool) -> str | None:
             if is_long and cfg.direction_bias == "short_only":
@@ -699,10 +714,12 @@ class MiddleDataManager:
                 return f"15m RSI {rsi15:.1f} > 50 (G2)"
             if mac is not None and ((is_long and mac <= -1) or (not is_long and mac >= 1)):
                 return f"거시 {mac:+d}/3 (G7.5)"
-            return None
+            return _g8(pf, is_long)
 
         # 3열 기술 분석 '엔진 기준값' 표시용 (판정 아님) — G2 15m RSI·G_ema 적용 여부·G5 거래량 배수 기준 (2026-11-30)
+        # player_long·player_short = Player 태그 금지 항목(청산 헌터·FOMO 극단·세력 매집) 차단 사유 — 3열 Player 탭 표시용
         return {"mode": mode, "leverage": p.leverage, "long": _block(True), "short": _block(False),
+                "player_long": _g8(player_flags, True), "player_short": _g8(player_flags, False),
                 "rsi15": rsi15, "rsi15_ready": len(b15) >= _G2_RSI_BARS,
                 "macro_ema": cfg.macro_ema, "volume_mult": cfg.volume_mult}
 
@@ -1612,7 +1629,9 @@ class MiddleDataManager:
                 rsi=rsi, bpr=bpr, vss=vss, atr=atr, atr_5m=atr_5m, ema=ema,
                 vwap_r=vwap_r, pat=pat, fr_pct=fr_pct, oi_chg=oi_chg, oi_1h=oi_1h,
                 long_pct=long_pct, liq=liq,
-                player_keys=list(det.keys),
+                # 롱숏 조회 실패(ls 없음)면 None — 기본값 50%로 만든 키(청산 헌터 등 누락)로 엔진 G8을 통과시키지 않고
+                # 'Player 판정 데이터 미준비'로 진입 보류 (2026-12-01 P3)
+                player_keys=list(det.keys) if ls else None,
                 ls_ts=deriv_ts if ls else 0.0, fr_ts=deriv_ts if fr else 0.0,
                 atr_ready=len(b1h) >= _ATR_MIN_BARS,
             )
