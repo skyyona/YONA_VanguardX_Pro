@@ -5,6 +5,8 @@ middle/data/open_interest_data.py
 """
 from __future__ import annotations
 
+import time
+
 from middle.api.binance_client import MiddleBinanceClient
 from middle.models import OpenInterestData
 
@@ -29,6 +31,9 @@ def _change_pct(hist: list[dict]) -> float:
 class OpenInterestFetcher:
     def __init__(self, client: MiddleBinanceClient) -> None:
         self._client = client
+        # 심볼별 마지막 fetch_changes 결과 (조회 시각, 10분 값 실제 계산 여부) — 실패·이력 3개 미만은 0.0을 반환해
+        # 값만으로는 실제 0%와 구분할 수 없으므로 따로 기록 (3열 파생 분석 표시용, 2026-12-02 D1)
+        self.status: dict[str, tuple[float, bool]] = {}
 
     def fetch(self, symbol: str) -> OpenInterestData | None:
         """현재 OI 반환."""
@@ -61,5 +66,6 @@ class OpenInterestFetcher:
         1시간 값: 13개(12구간) 처음→끝 — Sharp rise OI 항목 전용. 13개 미만(신규 상장 등)이면 0.0."""
         hist = self._client.fetch_open_interest_hist(symbol, period, _CHANGE_1H_POINTS)
         chg_1h = _change_pct(hist) if len(hist) >= _CHANGE_1H_POINTS else 0.0
+        self.status[symbol] = (time.time(), len(hist) >= 3)
         return _change_pct(hist[-3:]), chg_1h
 

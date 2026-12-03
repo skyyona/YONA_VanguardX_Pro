@@ -105,6 +105,7 @@ from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_
 from bottom_engine.engine_core.sl_calculator import SLCalculator
 from bottom_engine.models import PositionSide, ProhibitionFlags
 from bottom_engine.prohibition_settings.prohibition_filter import ProhibitionFilter
+from bottom_engine.constants import _LIQ_GAUGE_MAX
 
 from middle.col3_analysis_panels.technical_analysis.rsi import RSI
 from middle.col3_analysis_panels.technical_analysis.bpr import BPR
@@ -697,6 +698,9 @@ class MiddleDataManager:
         pf = p.prohibition
         player_flags = ProhibitionFlags(common_hunter=pf.common_hunter, long_fomo=pf.long_fomo,
                                         short_accum=pf.short_accum, long_short_open=False, short_long_open=False)
+        # 파생 분석 탭용 — 청산 근접·펀딩비 금지 항목 2개만 켠 사본 (2026-12-02 D2)
+        deriv_flags = ProhibitionFlags(common_liq=pf.common_liq, common_fr=pf.common_fr,
+                                       long_short_open=False, short_long_open=False)
 
         def _g8(flags: ProhibitionFlags, is_long: bool) -> str | None:
             r = ProhibitionFilter.check(flags, PositionSide.LONG if is_long else PositionSide.SHORT, ind,
@@ -720,8 +724,25 @@ class MiddleDataManager:
         # player_long·player_short = Player 태그 금지 항목(청산 헌터·FOMO 극단·세력 매집) 차단 사유 — 3열 Player 탭 표시용
         return {"mode": mode, "leverage": p.leverage, "long": _block(True), "short": _block(False),
                 "player_long": _g8(player_flags, True), "player_short": _g8(player_flags, False),
+                # deriv_long·deriv_short = 청산 근접·펀딩비 금지 항목 차단 사유, liq_safe = 엔진 청산 근접 금지 기준
+                # (ProhibitionFilter common_liq와 같은 식) — 3열 파생 분석 탭 표시용
+                "deriv_long": _g8(deriv_flags, True), "deriv_short": _g8(deriv_flags, False),
+                "common_liq": pf.common_liq, "liq_safe": min(sl_used, _LIQ_GAUGE_MAX * 0.95),
                 "rsi15": rsi15, "rsi15_ready": len(b15) >= _G2_RSI_BARS,
                 "macro_ema": cfg.macro_ema, "volume_mult": cfg.volume_mult}
+
+    def deriv_ready(self, symbol: str) -> dict[str, bool]:
+        """3열 파생 분석 항목별 실제 값 여부 (2026-12-02 D1 — 기존: 기본값·조회 실패 값을 측정값처럼 표시).
+        공통: 봉 지표가 들어온 갱신 대상 종목(bars_ready). FR·롱숏: 조회 성공 시각(_fr_ts·_ls_ts)이 _DERIV_FRESH_SEC 이내
+        (ind_ready와 같은 기준). OI: 마지막 OI 조회가 _DERIV_FRESH_SEC 이내이고 이력 3개 이상으로 계산된 경우
+        (조회 실패·이력 부족은 0.0을 반환해 값으로 구분 불가 — OpenInterestFetcher.status)."""
+        ok = self.bars_ready(symbol)
+        ind = self._ind_cache.get(symbol) or {}
+        now = time.time()
+        oi_ts, oi_ok = getattr(self._oi_svc, "status", {}).get(symbol, (0.0, False))
+        return {"fr": ok and now - ind.get("_fr_ts", 0.0) <= _DERIV_FRESH_SEC,
+                "ls": ok and now - ind.get("_ls_ts", 0.0) <= _DERIV_FRESH_SEC,
+                "oi": ok and oi_ok and now - oi_ts <= _DERIV_FRESH_SEC}
 
     def funding_interval_hours(self, symbol: str) -> int:
         """펀딩비 정산 간격(시간) — fundingInfo(간격이 조정된 종목만 포함)에 있으면 그 값, 없으면 바이낸스 기본 8시간.

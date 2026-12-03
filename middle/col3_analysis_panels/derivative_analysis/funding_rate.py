@@ -18,8 +18,6 @@ def daily_funding_pct(rate_pct: float, interval_h: int = 8, leverage: int = 1) -
 @dataclass
 class FundingRateAnalysis:
     rate_pct:       float   # FR in %, e.g. +0.013
-    direction:      str     # "롱 비용" | "숏 비용" | "중립"
-    color_hint:     str     # "long_cost" | "short_cost" | "neutral"
     daily_cost_pct: float   # 하루 FR (= |rate_pct| × 하루 정산 횟수 × leverage, daily_funding_pct)
     grade:          str     # 인간 친화적 등급 설명
 
@@ -41,23 +39,12 @@ class FundingRatePanel:
         rate_raw = funding.funding_rate if funding else 0.0
         rate_pct = rate_raw * 100.0          # raw 0.0001 → 0.01%
 
-        # 방향·색상
-        if rate_pct > 0.05:
-            direction  = "롱 비용"
-            color_hint = "long_cost"
-        elif rate_pct < -0.05:
-            direction  = "숏 비용"
-            color_hint = "short_cost"
-        else:
-            direction  = "중립"
-            color_hint = "neutral"
-
         # 하루 펀딩비 (증거금 대비 %) — 실제 정산 간격 반영
         daily = daily_funding_pct(rate_pct, interval_h, leverage)
 
         # 등급
         abs_r = abs(rate_pct)
-        if abs_r >= 0.10:
+        if abs_r > 0.10:                      # TagDetector 'FR+ 과열'(FR > 0.10%)과 같은 경계 (기존 ≥ 0.10)
             grade = "과열 ⚠  (포지션 비용 급증)"
         elif abs_r >= 0.05:
             grade = "압박 🟠  (방향성 과쏠림)"
@@ -68,8 +55,6 @@ class FundingRatePanel:
 
         return FundingRateAnalysis(
             rate_pct=round(rate_pct, 4),
-            direction=direction,
-            color_hint=color_hint,
             daily_cost_pct=round(daily, 4),
             grade=grade,
         )

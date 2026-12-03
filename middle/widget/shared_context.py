@@ -183,6 +183,13 @@ def engine_gates(symbol: str, mode: str, ind: dict) -> dict | None:
     return fn(symbol, mode, ind) if fn is not None else None
 
 
+def deriv_ready(symbol: str) -> dict[str, bool]:
+    """3열 파생 분석 항목별(fr·ls·oi) 실제 값 여부 — data_manager.deriv_ready 단일 정의.
+    매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 모두 False (기본값을 측정값처럼 표시하지 않음)."""
+    fn = getattr(_data_mgr, "deriv_ready", None)
+    return fn(symbol) if fn is not None else {"fr": False, "ls": False, "oi": False}
+
+
 def funding_interval_hours(symbol: str) -> int:
     """펀딩비 정산 간격(시간) — data_manager.funding_interval_hours 단일 정의.
     매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 바이낸스 기본 8."""

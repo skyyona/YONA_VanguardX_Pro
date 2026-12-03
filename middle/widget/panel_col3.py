@@ -11,11 +11,13 @@ from middle.widget.constants import *
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
 from middle.widget.shared_context import (bars_ready, fr_ready, get_ind, _live_ranking, get_ticker_info, get_player,
                                          get_listing_days, get_forecast, forecast_enabled, get_row,
-                                         engine_gates, funding_interval_hours, listing_age_hours, ind_ready)
+                                         engine_gates, funding_interval_hours, listing_age_hours, ind_ready,
+                                         deriv_ready)
 import middle.widget.shared_context as _ctx
 from middle.col3_analysis_panels.derivative_analysis.open_interest import OpenInterestPanel
 from middle.col3_analysis_panels.derivative_analysis.funding_rate import FundingRatePanel
 from middle.col3_analysis_panels.derivative_analysis.longshort_ratio import LongShortPanel
+from middle.col3_analysis_panels.derivative_analysis.liquidation_proximity import LiquidationProximityPanel
 from middle.col3_analysis_panels.technical_analysis.rsi import RSI
 from middle.col3_analysis_panels.technical_analysis.bpr import BPR
 from middle.col3_analysis_panels.technical_analysis.vss import VSS
@@ -367,198 +369,185 @@ class _Col3Mixin:
                 ("label", f"엔진 기준값: {rsi_txt} · {vol_txt}", DIM_TEXT, font, 8, (0, 2))]
 
     # ─── Col 3: 파생 분석 패널 갱신 ──────────────────────────
+    # 줄 목록(spec)을 만든 뒤 공용 _render_rows가 그린다 — 같은 모양의 줄은 위젯 재사용 (2026-12-02 D6: 기존 매번 33~35개 위젯
+    # 삭제·재생성 66~79ms, 지운 막대에 남은 after(15) 그리기 예약 Tcl 오류)
     def _refresh_deriv(self) -> None:
         if self._deriv_f is None:
             return
-        for w in self._deriv_f.winfo_children():
-            w.destroy()
-
         sym = self._sel_var.get()
         ind = get_ind(sym)
-        fr      = ind.get("funding_rate",  0.0)
-        oi      = ind.get("oi_change",     0.0)
-        lr      = ind.get("long_ratio",   50.0)
-        liq_l   = ind.get("liq_long_pct", -1.5)
-        liq_s   = ind.get("liq_short_pct", 1.5)
-        fr_lev, fr_lev_src = self._cost_leverage(sym, ind)
-        fr_h    = funding_interval_hours(sym)
-        sr      = 100.0 - lr
-        fra     = FundingRatePanel.from_rate(fr, fr_lev, fr_h)
-        lsa     = LongShortPanel.from_pct(lr)
+        if not ind.get("_data_ready", True):
+            # 데이터 준비 전(_simple_ind·_default_ind) — 기본값(FR 0·OI 0·롱 50%·청산 ±2%)을 측정값처럼 표시하지 않음 (D1)
+            self._render_rows(self._deriv_f, [
+                ("label", "⚠ 데이터 준비 중 — 상세 갱신 후 펀딩비·OI·롱숏·청산 근접도 표시",
+                 ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2))], "_deriv_pool")
+            return
+        rdy   = deriv_ready(sym)                       # 항목별 실제 값 여부 (조회 실패·미수신 기본값 구분, D1)
+        gates = engine_gates(sym, self._sort_mode, ind)
+        specs: list = []
+        # ── 엔진 G8 파생 금지 항목 (청산 근접·펀딩비) — 엔진과 같은 판정 (D2) ──
+        if gates:
+            for side, key in (("롱", "deriv_long"), ("숏", "deriv_short")):
+                if gates.get(key):
+                    specs.append(("label", f"⛔ 엔진 {side} 금지 · {gates[key]} · {gates['mode']}", NEGATIVE,
+                                  ("Segoe UI", 8, "bold"), 10, (4, 0)))
+        specs += self._deriv_fr_specs(sym, ind, rdy["fr"])
+        specs += self._deriv_oi_specs(sym, ind, rdy["oi"])
+        specs.append(("sep", "#2A2A2A", 8, (3, 0)))
+        specs += self._deriv_ls_specs(sym, ind, rdy["ls"])
+        specs.append(("sep", "#2A2A2A", 8, (3, 0)))
+        specs += self._deriv_liq_specs(ind, gates, rdy["fr"] and rdy["ls"])
+        self._render_rows(self._deriv_f, specs, "_deriv_pool")
 
-        def div():
-            tk.Frame(self._deriv_f, bg="#2A2A2A", height=1).pack(
-                fill="x", padx=8, pady=(3, 0))
+    @staticmethod
+    def _grade_col(grade: str) -> str:
+        """등급 글자 색 — Windows Tk에서 색 이모지(🔴🟠🟡🟢⚪)가 회색 글리프로 나와 색 정보가 없으므로 글자 색으로 표시."""
+        if "🔴" in grade:
+            return NEGATIVE
+        if "🟠" in grade or "⚠" in grade:
+            return ORANGE
+        if "🟡" in grade:
+            return YELLOW
+        return POSITIVE if "🟢" in grade else DIM_TEXT
 
-        # ── ① 펀딩비 (FR) — 인라인 ───────────────────────────────
-        fr_col  = ORANGE if fr > 0.05 else (NEGATIVE if fr < -0.05 else ACCENT_BLUE)
-        fr_icon = fra.direction
-        daily   = fra.daily_cost_pct
+    def _newly_badge(self, sym: str, item: str) -> tuple:
+        """Newly Listed 배지 (글자, 색, 채점 여부) — 1열에 표시한 같은 행으로 채점 (종합분석 선정 근거와 같은 기준).
+        1열 목록 밖·채점 보류·자격 미달이면 점수 대신 상태 표시 (D3 — 기존: 대상 아님·미준비에도 +점 표시)."""
+        row = getattr(self, "_nl_rows", {}).get(sym)
+        res = self._calc_newlist_score(sym, row) if row is not None else None
+        if res is None:
+            return "🎯 Newly 대상 아님", DIM_TEXT, False
+        if not res["ready"]:
+            return "🎯 Newly 채점 보류", DIM_TEXT, False
+        if not res["qualified"]:
+            return "🎯 Newly 자격 미달", DIM_TEXT, False
+        s = res["scores"][item]
+        txt = (f"🎯 FR 숏 쏠림(≤−0.05%) {s}/2점" if item == "funding"
+               else f"🎯 OI 1h {res['oi']:+.1f}% {s}/3점")
+        return txt, (ACCENT_BLUE if s > 0 else DIM_TEXT), True
 
-        fr_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-        fr_row.pack(fill="x", padx=8, pady=(5, 1))
-        tk.Label(fr_row, text="FR", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 8, "bold"), width=3, anchor="w").pack(side="left")
-        tk.Label(fr_row, text=f"{fr:+.3f}%", bg=DARK_PANEL, fg=fr_col,
-                 font=("Consolas", 9, "bold")).pack(side="left", padx=(3, 0))
-        tk.Label(fr_row, text=f"  {fr_icon}", bg=DARK_PANEL, fg=fr_col,
-                 font=("Segoe UI", 8)).pack(side="left")
-        tk.Label(fr_row, text=f"{fr_lev_src} {fr_lev}배·{fr_h}h 정산 하루 {daily:.2f}%", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 7)).pack(side="right")
+    # ── ① 펀딩비 (FR) ─────────────────────────────────────────
+    def _deriv_fr_specs(self, sym: str, ind: dict, ready: bool) -> list:
+        head = self._seg("FR", DIM_TEXT, ("Segoe UI", 8, "bold"), width=3, anchor="w")
+        badge, badge_col = "", DIM_TEXT
         if self._sort_mode == "Newly Listed":
-            _s_fr_nl = self._calc_newlist_score(sym)["scores"]["funding"]
-            tk.Label(fr_row, text=f"🎯 FR 숏 쏠림 (+{_s_fr_nl}점)",
-                     bg=DARK_PANEL, fg=ACCENT_BLUE if _s_fr_nl > 0 else DIM_TEXT,
-                     font=("Segoe UI", 7, "bold")).pack(side="right", padx=(0, 8))
-        _fr_grade = fra.grade
-        tk.Label(self._deriv_f, text=f"  {_fr_grade}", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 7), anchor="w").pack(fill="x", padx=8)
+            badge, badge_col, _ = self._newly_badge(sym, "funding")    # 채점 못 하면 상태(대상 아님·보류·미달)를 여기 한 번
+        badge_seg = self._seg(badge, badge_col, ("Segoe UI", 7, "bold"), "right")
+        if not ready:
+            return [self._row(head, self._seg("미수신", DIM_TEXT, ("Consolas", 9, "bold"), padx=(3, 0)), padx=8, pady=(5, 1)),
+                    self._row(self._seg("  펀딩비 미수신 — 0%로 표시하지 않음", ORANGE, ("Segoe UI", 7), anchor="w"),
+                              badge_seg, padx=8, pady=0)]
+        fr = ind.get("funding_rate", 0.0)
+        lev, src = self._cost_leverage(sym, ind)
+        h = funding_interval_hours(sym)
+        fra = FundingRatePanel.from_rate(fr, lev, h)
+        # 숫자·지불 문구·게이지 같은 색 (Player 'FR-' 라이트 그린·'FR+ 과열' 주황과 같은 계열, D5 — 기존 숫자 빨강·게이지 초록)
+        col = ORANGE if fr > 0.05 else (LIGHT_GREEN if fr < -0.05 else ACCENT_BLUE)
+        # 지불 방향 — 부호 그대로 (FR > 0 롱이 지불·숏이 수취, D4 — 기존 0.05 기준 '롱 비용/숏 비용/중립', 종합분석은 0.03 기준)
+        payer = "롱 지불" if fr > 0 else ("숏 지불" if fr < 0 else "지불 없음")
+        g = FundingRatePanel.GAUGE_MAX
+        return [
+            self._row(head, self._seg(f"{fr:+.3f}%", col, ("Consolas", 9, "bold"), padx=(3, 0)),
+                      self._seg(f"  {payer}", col, ("Segoe UI", 8)),
+                      self._seg(f"{src} {lev}배·{h}h 정산 하루 {fra.daily_cost_pct:.2f}%", DIM_TEXT,
+                                ("Segoe UI", 7), "right"), padx=8, pady=(5, 1)),
+            self._row(self._seg(f"  {fra.grade}", self._grade_col(fra.grade), ("Segoe UI", 7), anchor="w"),
+                      badge_seg, padx=8, pady=0),
+            ("cgauge", max(-1.0, min(1.0, fr / g)), col, abs(fr) > g),
+        ]
 
-        cv_fr = tk.Canvas(self._deriv_f, bg="#1A1A1A", height=8, highlightthickness=0)
-        cv_fr.pack(fill="x", padx=8, pady=(1, 3))
-        def _draw_fr(e=None, cv=cv_fr, val=fr):
-            cv.delete("all"); w = cv.winfo_width()
-            if w < 4: return
-            mid = w // 2
-            px = max(1, min(w-1, int(mid + (val / 0.15) * mid)))
-            cv.create_rectangle(0, 1, w, 7, fill="#252525", outline="")
-            cv.create_line(mid, 0, mid, 8, fill=DIM_TEXT, width=1)
-            col = ORANGE if val > 0.05 else (POSITIVE if val < -0.05 else ACCENT_BLUE)
-            if val >= 0: cv.create_rectangle(mid, 2, px, 6, fill=col, outline="")
-            else:        cv.create_rectangle(px, 2, mid, 6, fill=col, outline="")
-        cv_fr.bind("<Configure>", _draw_fr); cv_fr.after(15, _draw_fr)
-
-        # ── ② OI 변화 — 중앙 기준 게이지 (FR과 동일 시각 언어) ───
-        oi_col  = POSITIVE if oi > 5 else (NEGATIVE if oi < -5 else ACCENT_BLUE)
-        oi_icon = "유입↑" if oi > 5 else ("이탈↓" if oi < -5 else "보합")
-
-        oi_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-        oi_row.pack(fill="x", padx=8, pady=(2, 1))
-        tk.Label(oi_row, text="OI", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 8, "bold"), width=3, anchor="w").pack(side="left")
-        tk.Label(oi_row, text=f"{oi:+.1f}%", bg=DARK_PANEL, fg=oi_col,
-                 font=("Consolas", 9, "bold")).pack(side="left", padx=(3, 0))
-        tk.Label(oi_row, text=f"  {oi_icon}", bg=DARK_PANEL, fg=oi_col,
-                 font=("Segoe UI", 8)).pack(side="left")
+    # ── ② OI 10분 변화 ────────────────────────────────────────
+    def _deriv_oi_specs(self, sym: str, ind: dict, ready: bool) -> list:
+        head = self._seg("OI 10분", DIM_TEXT, ("Segoe UI", 8, "bold"), anchor="w")   # 기간 표기 (옆 배지는 1시간, D4)
+        badge, badge_col = "", DIM_TEXT
         if self._sort_mode == "4TF Optimization":
-            # T6: 점수 함수 결과 그대로 — 점수 기준은 1시간 OI(위 수치는 10분 OI)
             _res4b = self._calc_4tf_score(sym)
-            _oi_ok = _res4b["scores"]["oi"] == 1
-            tk.Label(oi_row, text=f"🎯 OI 1h {_res4b['oi']:+.1f}% {'✅+1' if _oi_ok else '—0'}",
-                     bg=DARK_PANEL, fg=ACCENT_BLUE if _oi_ok else DIM_TEXT,
-                     font=("Segoe UI", 7, "bold")).pack(side="right")
-        if self._sort_mode == "Newly Listed":
-            _s_oi_nl = self._calc_newlist_score(sym)["scores"]["oi"]
-            tk.Label(oi_row, text=f"🎯 OI 1h Momentum (+{_s_oi_nl}점)",
-                     bg=DARK_PANEL, fg=ACCENT_BLUE if _s_oi_nl > 0 else DIM_TEXT,
-                     font=("Segoe UI", 7, "bold")).pack(side="right")
-        _oi_grade = OpenInterestPanel.analyze(oi).grade
-        tk.Label(self._deriv_f, text=f"  {_oi_grade}", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 7), anchor="w").pack(fill="x", padx=8)
+            if not _res4b["ready"]:
+                badge = "🎯 4TF 채점 보류"                              # D3 — 기존: 채점 보류에도 ✅+1
+            else:
+                # T6: 점수 함수 결과 그대로 — 점수 기준은 1시간 OI(위 수치는 10분 OI)
+                _oi_ok = _res4b["scores"]["oi"] == 1
+                badge = f"🎯 OI 1h {_res4b['oi']:+.1f}% {'✅+1' if _oi_ok else '—0'}"
+                badge_col = ACCENT_BLUE if _oi_ok else DIM_TEXT
+        elif self._sort_mode == "Newly Listed":
+            _txt, _col, _ok = self._newly_badge(sym, "oi")
+            if _ok:
+                badge, badge_col = _txt, _col
+        badge_seg = self._seg(badge, badge_col, ("Segoe UI", 7, "bold"), "right")
+        if not ready:
+            return [self._row(head, self._seg("미수신", DIM_TEXT, ("Consolas", 9, "bold"), padx=(3, 0)), padx=8, pady=(2, 1)),
+                    self._row(self._seg("  OI 조회 실패·이력 부족 — 0%로 표시하지 않음", ORANGE, ("Segoe UI", 7), anchor="w"),
+                              badge_seg, padx=8, pady=0)]
+        oi = ind.get("oi_change", 0.0)
+        oia = OpenInterestPanel.analyze(oi)
+        col = POSITIVE if oia.direction == "유입↑" else (NEGATIVE if oia.direction == "이탈↓" else ACCENT_BLUE)
+        g = OpenInterestPanel.GAUGE_MAX
+        return [
+            self._row(head, self._seg(f"{oi:+.1f}%", col, ("Consolas", 9, "bold"), padx=(3, 0)),
+                      self._seg(f"  {oia.direction}", col, ("Segoe UI", 8)), padx=8, pady=(2, 1)),
+            self._row(self._seg(f"  {oia.grade}", self._grade_col(oia.grade), ("Segoe UI", 7), anchor="w"),
+                      badge_seg, padx=8, pady=0),
+            ("cgauge", max(-1.0, min(1.0, oi / g)), col, abs(oi) > g),
+        ]
 
-        cv_oi = tk.Canvas(self._deriv_f, bg="#1A1A1A", height=8, highlightthickness=0)
-        cv_oi.pack(fill="x", padx=8, pady=(1, 3))
-        def _draw_oi(e=None, cv=cv_oi, val=oi):
-            cv.delete("all"); w = cv.winfo_width()
-            if w < 4: return
-            mid = w // 2
-            px = max(1, min(w-1, int(mid + (val / 30.0) * mid)))
-            cv.create_rectangle(0, 1, w, 7, fill="#252525", outline="")
-            cv.create_line(mid, 0, mid, 8, fill=DIM_TEXT, width=1)
-            col = POSITIVE if val > 5 else (NEGATIVE if val < -5 else ACCENT_BLUE)
-            if val >= 0: cv.create_rectangle(mid, 2, px, 6, fill=col, outline="")
-            else:        cv.create_rectangle(px, 2, mid, 6, fill=col, outline="")
-        cv_oi.bind("<Configure>", _draw_oi); cv_oi.after(15, _draw_oi)
-
-        div()
-
-        # ── ③ 롱/숏 비율 — 압축 ────────────────────────────────
-        lr_col = ORANGE if lr > 80 else (POSITIVE if lr > 55 else (NEGATIVE if lr < 30 else ACCENT_BLUE))
-        warn   = "  ⚠" if lsa.warning else ""
-
-        ls_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-        ls_row.pack(fill="x", padx=8, pady=(4, 1))
-        tk.Label(ls_row, text=f"롱 {lr:.0f}%",
-                 bg=DARK_PANEL, fg=(POSITIVE if lr > 50 else DIM_TEXT),
-                 font=("Segoe UI", 8, "bold")).pack(side="left")
-        tk.Label(ls_row, text=f"  숏 {sr:.0f}%{warn}",
-                 bg=DARK_PANEL, fg=lr_col,
-                 font=("Segoe UI", 8, "bold")).pack(side="left")
-        if self._sort_mode == "4TF Optimization":
-            # T6: 점수 함수 결과 그대로 (추세쏠림: 상승 롱>60 / 하락 롱<40)
+    # ── ③ 롱/숏 비율 ─────────────────────────────────────────
+    def _deriv_ls_specs(self, sym: str, ind: dict, ready: bool) -> list:
+        if not ready:
+            return [self._row(self._seg("롱숏 미수신", DIM_TEXT, ("Segoe UI", 8, "bold")), padx=8, pady=(4, 1)),
+                    ("label", "  롱숏 비율 미수신 — 50%로 표시하지 않음", ORANGE, ("Segoe UI", 7), 8, 0)]
+        lr = int(round(ind.get("long_ratio", 50.0)))   # 표시 %로 등급·⚠ 판정 (79.6 → '80%'인데 ⚠ 없음 방지, D5)
+        sr = 100 - lr
+        lsa = LongShortPanel.from_pct(lr)
+        # ⚠·주황은 극단 쏠림 쪽 글자에 (기존: 롱 92%에도 '숏 8% ⚠')
+        l_col = ORANGE if lsa.extreme == "long" else POSITIVE
+        s_col = ORANGE if lsa.extreme == "short" else NEGATIVE
+        badge, badge_col = "", DIM_TEXT
+        if self._sort_mode == "4TF Optimization" and self._calc_4tf_score(sym)["ready"]:
+            # T6: 점수 함수 결과 그대로 (추세쏠림: 상승 롱>60 / 하락 롱<40) — 채점 보류는 OI 줄에 한 번 (D3)
             _bal_ok = self._calc_4tf_score(sym)["scores"]["balance"] == 1
-            tk.Label(ls_row, text=f"🎯 추세쏠림 {'✅+1' if _bal_ok else '—0'}",
-                     bg=DARK_PANEL, fg=ACCENT_BLUE if _bal_ok else DIM_TEXT,
-                     font=("Segoe UI", 7, "bold")).pack(side="right")
-        _ls_grade = lsa.grade
-        _squeeze  = lsa.squeeze_risk
-        _ls_grade_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-        _ls_grade_row.pack(fill="x", padx=8, pady=(1, 0))
-        tk.Label(_ls_grade_row, text=f"  {_ls_grade}", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 7), anchor="w").pack(side="left")
-        tk.Label(_ls_grade_row, text=_squeeze, bg=DARK_PANEL, fg=ACCENT_BLUE,
-                 font=("Segoe UI", 7), anchor="e").pack(side="right")
+            badge = f"🎯 추세쏠림 {'✅+1' if _bal_ok else '—0'}"
+            badge_col = ACCENT_BLUE if _bal_ok else DIM_TEXT
+        # Sharp rise·decline 자격 = 1열 스코어러 판정 그대로 (D4 — 기존 '롱 70%+ = Sharp Decline 자격'·50.5%면 'Decline 후보'는
+        # 실제 규칙(rise: FR<-0.01 또는 숏≥50 · decline: 롱≥50 그리고 FR≥0)과 다름)
+        rise, decl = SharpRiseScorer.calc_score(sym), SharpDeclineScorer.calc_score(sym)
+        q = (f"Sharp Rise 자격 {'✅' if rise['qualified'] else '—'} · Decline 자격 {'✅' if decl['qualified'] else '—'}"
+             if rise["ready"] else "Sharp 자격 채점 보류")
+        return [
+            self._row(self._seg(f"롱 {lr}%" + (" ⚠" if lsa.extreme == "long" else ""), l_col, ("Segoe UI", 8, "bold")),
+                      self._seg(f"  숏 {sr}%" + (" ⚠" if lsa.extreme == "short" else ""), s_col, ("Segoe UI", 8, "bold")),
+                      self._seg(badge, badge_col, ("Segoe UI", 7, "bold"), "right"), padx=8, pady=(4, 1)),
+            self._row(self._seg(f"  {lsa.grade}", self._grade_col(lsa.grade), ("Segoe UI", 7), anchor="w"),
+                      self._seg(q, ACCENT_BLUE, ("Segoe UI", 7), "right"), padx=8, pady=(1, 0)),
+            ("lsbar", lr / 100.0, l_col, s_col),
+        ]
 
-        cv_ls = tk.Canvas(self._deriv_f, bg="#1A1A1A", height=10, highlightthickness=0)
-        cv_ls.pack(fill="x", padx=8, pady=(1, 3))
-        def _draw_ls(e=None, cv=cv_ls, ratio=lr/100):
-            cv.delete("all"); w = cv.winfo_width()
-            if w < 4: return
-            lp = int(w * ratio)
-            cv.create_rectangle(0, 1, w, 9, fill="#252525", outline="")
-            if lp > 0:
-                cv.create_rectangle(0, 2, lp, 8, fill=(ORANGE if ratio > 0.80 else POSITIVE), outline="")
-            if lp < w:
-                cv.create_rectangle(lp, 2, w, 8, fill=NEGATIVE, outline="")
-        cv_ls.bind("<Configure>", _draw_ls); cv_ls.after(15, _draw_ls)
-
-        div()
-
-        # ── ④ 청산 근접도 (신규 시각화) ──────────────────────────
-        abs_l = abs(liq_l)
-        abs_s = abs(liq_s)
-        MAX_D = 5.0
-        ratio_l = min(abs_l / MAX_D, 1.0)
-        ratio_s = min(abs_s / MAX_D, 1.0)
-
-        closer = "롱 청산 근접!" if abs_l < abs_s - 0.3 else ("숏 청산 근접!" if abs_s < abs_l - 0.3 else "")
-        closer_col = NEGATIVE if "롱" in closer else (POSITIVE if "숏" in closer else DIM_TEXT)
-
-        liq_hdr = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-        liq_hdr.pack(fill="x", padx=8, pady=(4, 2))
-        tk.Label(liq_hdr, text="청산 근접도", bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 8, "bold")).pack(side="left")
-        if closer:
-            tk.Label(liq_hdr, text=closer, bg=DARK_PANEL, fg=closer_col,
-                     font=("Segoe UI", 7, "bold")).pack(side="right")
-
-        for direction, ratio, pct_txt, base_col in [
-            ("↓ 롱", ratio_l, f"{liq_l:+.1f}%", NEGATIVE),
-            ("↑ 숏", ratio_s, f"+{abs_s:.1f}%",  POSITIVE),
-        ]:
-            warn_col = (NEGATIVE if ratio < 0.20 else
-                        (ORANGE   if ratio < 0.40 else DIM_TEXT))
-            full_txt = pct_txt + (" ⚠" if ratio < 0.20 else "")
-            fill_col = (NEGATIVE if ratio < 0.20 else
-                        (ORANGE   if ratio < 0.40 else "#1A2A1A"))
-
-            lq_row = tk.Frame(self._deriv_f, bg=DARK_PANEL)
-            lq_row.pack(fill="x", padx=8, pady=(1, 1))
-            tk.Label(lq_row, text=direction, bg=DARK_PANEL, fg=base_col,
-                     font=("Consolas", 8, "bold"), width=5).pack(side="left")
-            # RIGHT 먼저 pack → 캔버스가 중간 공간 채움
-            tk.Label(lq_row, text=full_txt, bg=DARK_PANEL, fg=warn_col,
-                     font=("Consolas", 8, "bold")).pack(side="right")
-            cv_lq = tk.Canvas(lq_row, bg="#1A1A1A", height=8, highlightthickness=0)
-            cv_lq.pack(side="left", fill="x", expand=True, padx=(2, 4))
-            def _draw_lq(e=None, cv=cv_lq, r=ratio, fc=fill_col):
-                cv.delete("all"); w = cv.winfo_width()
-                if w < 4: return
-                filled = int(w * r)
-                cv.create_rectangle(0, 1, w, 7, fill="#252525", outline="")
-                if filled > 0:
-                    cv.create_rectangle(0, 2, filled, 6, fill=fc, outline="")
-            cv_lq.bind("<Configure>", _draw_lq); cv_lq.after(15, _draw_lq)
+    # ── ④ 청산 근접도 (추정) ─────────────────────────────────
+    def _deriv_liq_specs(self, ind: dict, gates: dict | None, ready: bool) -> list:
+        """ATR·FR·롱숏으로 추정한 청산 거리 — 엔진 G8 청산 근접 금지(common_liq)와 같은 값·같은 기준(liq_safe)으로 표시 (D2).
+        기존: 1.0% 미만만 ⚠, 양쪽 거리 차이 0.3만 보는 '근접!' — 엔진이 막는 거리(예 2.40% < 3.20%)도 경고 없음."""
+        max_d = LiquidationProximityPanel.GAUGE_MAX_PCT
+        if gates is None:
+            basis, basis_col = "엔진 모드 아님", DIM_TEXT
+        elif gates["common_liq"]:
+            basis, basis_col = f"엔진 금지 < {gates['liq_safe']:.2f}% (G8)", ACCENT_BLUE
+        else:
+            basis, basis_col = "엔진 청산 근접 금지 꺼짐", DIM_TEXT
+        specs = [self._row(self._seg("청산 근접도 (추정)", DIM_TEXT, ("Segoe UI", 8, "bold")),
+                           self._seg(basis, basis_col, ("Segoe UI", 7, "bold"), "right"), padx=8, pady=(4, 0)),
+                 ("label", "  ATR·FR·롱숏 기반 추정 거리 — 레버리지 미반영 (엔진 G8과 같은 값)", DIM_TEXT,
+                  ("Segoe UI", 7), 8, (0, 2))]
+        if not ready:
+            specs.append(("label", "  롱숏·펀딩비 미수신 — 추정 보류", ORANGE, ("Segoe UI", 7), 8, 0))
+            return specs
+        for name, name_col, sign, val in (("↓ 롱", NEGATIVE, "-", ind.get("liq_long_pct", -2.0)),
+                                          ("↑ 숏", POSITIVE, "+", ind.get("liq_short_pct", 2.0))):
+            d = abs(val)
+            blocked = bool(gates and gates["common_liq"] and d < gates["liq_safe"])   # ProhibitionFilter와 같은 비교
+            # 추정 범위 0.5~5.0% 끝값은 '이하·이상' (기존: 5% 넘는 값도 '+5.0%')
+            txt = f"{sign}{d:.2f}%" + (" 이상" if d >= max_d else " 이하" if d <= 0.5 else "") + (" ⚠" if blocked else "")
+            specs.append(("liq", name, name_col, min(d / max_d, 1.0), NEGATIVE if blocked else "#1A2A1A",
+                          txt, NEGATIVE if blocked else DIM_TEXT))
+        return specs
 
     # ─── 3열 종합 분석 갱신 ──────────────────────────────────
     # 줄 목록(spec)을 만든 뒤 _render_verdict_rows가 그린다 — 같은 모양의 줄은 위젯을 다시 만들지 않고 글자·색만 바꿈
@@ -600,7 +589,7 @@ class _Col3Mixin:
             return ("box", spec[1], tuple((ln[2], ln[3]) for ln in spec[2]))
         if kind == "tag":
             return ("tag", spec[5], spec[8])          # 🎯 가산 표시 유무 · 첫 줄 여백
-        if kind in ("msg", "split"):
+        if kind in ("msg", "split", "cgauge", "lsbar", "liq"):
             return (kind,)
         return ("lev",)
 
@@ -609,7 +598,7 @@ class _Col3Mixin:
 
     def _render_rows(self, f: tk.Frame, specs: list, pool_attr: str) -> None:
         """줄 목록(spec)을 프레임에 그림 — 같은 모양의 줄은 위젯 재사용(글자·색·막대만 갱신), 모양이 바뀐 지점부터 다시 만듦.
-        3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool)·Player Detection(_energy_pool) 공용 (2026-11-29·30·12-01)."""
+        3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool)·Player Detection(_energy_pool)·파생 분석(_deriv_pool) 공용 (2026-11-29·30·12-01·02)."""
         pool = getattr(self, pool_attr, None)
         if not pool or not pool[0][1].winfo_exists():
             # 처음·분석 패널 초기화(안내 문구) 뒤 — 프레임을 비우고 새로 시작
@@ -729,6 +718,36 @@ class _Col3Mixin:
             entry = [shape, w, [l_l, l_s, l_dom], cv, lr]
             cv.bind("<Configure>", lambda e, en=entry: self._draw_split_bar(en))
             return entry
+        if kind == "cgauge":
+            # 가운데 기준 게이지 (파생 분석 FR·OI) — 범위 밖 값은 끝에 흰 표시
+            _, ratio, col, clipped = spec
+            cv = tk.Canvas(f, bg="#1A1A1A", height=8, highlightthickness=0)
+            cv.pack(fill="x", padx=8, pady=(1, 3))
+            entry = [shape, cv, [], cv, (ratio, col, clipped)]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_cgauge(en))
+            return entry
+        if kind == "lsbar":
+            # 롱·숏 비율 막대 (파생 분석)
+            _, ratio, lcol, scol = spec
+            cv = tk.Canvas(f, bg="#1A1A1A", height=10, highlightthickness=0)
+            cv.pack(fill="x", padx=8, pady=(1, 3))
+            entry = [shape, cv, [], cv, (ratio, lcol, scol)]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_lsbar(en))
+            return entry
+        if kind == "liq":
+            # 청산 근접도 줄 — 방향 · 거리 막대 · 거리 글자
+            _, name, name_col, ratio, fill, text, tcol = spec
+            w = tk.Frame(f, bg=DARK_PANEL)
+            w.pack(fill="x", padx=8, pady=(1, 1))
+            l1 = tk.Label(w, text=name, bg=DARK_PANEL, fg=name_col, font=("Consolas", 8, "bold"), width=5)
+            l1.pack(side="left")
+            l2 = tk.Label(w, text=text, bg=DARK_PANEL, fg=tcol, font=("Consolas", 8, "bold"))
+            l2.pack(side="right")                   # RIGHT 먼저 pack → 캔버스가 중간 공간 채움
+            cv = tk.Canvas(w, bg="#1A1A1A", height=8, highlightthickness=0)
+            cv.pack(side="left", fill="x", expand=True, padx=(2, 4))
+            entry = [shape, w, [l1, l2], cv, (ratio, fill)]
+            cv.bind("<Configure>", lambda e, en=entry: self._draw_liq_bar(en))
+            return entry
         # 권장 레버리지 줄 — 글자 2개(권장·엔진 설정) + 안전 구간 막대
         _, text, eng_text, eng_col, safe = spec
         w = tk.Frame(f, bg=DARK_PANEL)
@@ -774,6 +793,17 @@ class _Col3Mixin:
             entry[2][2].configure(text=spec[4], fg=spec[5])
             entry[4] = spec[3]
             self._draw_split_bar(entry)
+        elif kind == "cgauge":
+            entry[4] = spec[1:]
+            self._draw_cgauge(entry)
+        elif kind == "lsbar":
+            entry[4] = spec[1:]
+            self._draw_lsbar(entry)
+        elif kind == "liq":
+            entry[2][0].configure(text=spec[1], fg=spec[2])
+            entry[2][1].configure(text=spec[5], fg=spec[6])
+            entry[4] = (spec[3], spec[4])
+            self._draw_liq_bar(entry)
         elif kind == "lev":
             entry[2][0].configure(text=spec[1])
             entry[2][1].configure(text=spec[2], fg=spec[3])
@@ -829,6 +859,60 @@ class _Col3Mixin:
             cv.create_rectangle(lp, 1, w, 9, fill=NEGATIVE, outline="")
         if 0 < lp < w:
             cv.create_line(lp, 0, lp, 10, fill="#FFFFFF", width=1)
+
+    @staticmethod
+    def _draw_cgauge(entry: list) -> None:
+        """가운데 기준 게이지 (-1~1) — 범위를 넘은 값은 끝에 흰 표시 (기존: 범위 밖 값이 표시 없이 같은 막대)."""
+        cv, (ratio, col, clipped) = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 4:
+            return
+        mid = w // 2
+        px = max(1, min(w - 1, int(mid + ratio * mid)))
+        cv.create_rectangle(0, 1, w, 7, fill="#252525", outline="")
+        cv.create_line(mid, 0, mid, 8, fill=DIM_TEXT, width=1)
+        if ratio >= 0:
+            cv.create_rectangle(mid, 2, px, 6, fill=col, outline="")
+        else:
+            cv.create_rectangle(px, 2, mid, 6, fill=col, outline="")
+        if clipped:
+            x0 = w - 3 if ratio > 0 else 0
+            cv.create_rectangle(x0, 0, x0 + 3, 8, fill="#FFFFFF", outline="")
+
+    @staticmethod
+    def _draw_lsbar(entry: list) -> None:
+        """롱·숏 비율 막대 — 왼쪽 롱·오른쪽 숏."""
+        cv, (ratio, lcol, scol) = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 4:
+            return
+        lp = int(w * ratio)
+        cv.create_rectangle(0, 1, w, 9, fill="#252525", outline="")
+        if lp > 0:
+            cv.create_rectangle(0, 2, lp, 8, fill=lcol, outline="")
+        if lp < w:
+            cv.create_rectangle(lp, 2, w, 8, fill=scol, outline="")
+
+    @staticmethod
+    def _draw_liq_bar(entry: list) -> None:
+        """청산 거리 막대 (0~1, 추정 범위 최대 5% 기준)."""
+        cv, (ratio, fill) = entry[3], entry[4]
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w < 4:
+            return
+        filled = int(w * ratio)
+        cv.create_rectangle(0, 1, w, 7, fill="#252525", outline="")
+        if filled > 0:
+            cv.create_rectangle(0, 2, filled, 6, fill=fill, outline="")
 
     @staticmethod
     def _draw_lev_bar(entry: list) -> None:

@@ -10,31 +10,26 @@ from dataclasses import dataclass
 
 @dataclass
 class OpenInterestAnalysis:
-    change_pct:   float   # OI 변화율 %
     direction:    str     # "유입↑" | "이탈↓" | "보합"
-    color_hint:   str     # "increasing" | "decreasing" | "stable"
     grade:        str     # 인간 친화적 등급 설명
-    score_4tf:    int     # 4TF Optimization OI 증가 점수 (0~1)
 
 
 class OpenInterestPanel:
     """OI 변화 분석 — 파생분석 패널 OI 섹션."""
 
-    GAUGE_MAX = 30.0   # 게이지 최대 범위 (±%)
+    # 게이지 최대 범위 (±%) — 10분 OI 변화 기준 '증가·감소' 등급 경계 (기존 30: 10분 변화가 대부분 ±3% 이내라 막대가 거의 빈 상태)
+    GAUGE_MAX = 10.0
 
     @classmethod
     def analyze(cls, oi_change_pct: float) -> OpenInterestAnalysis:
         """OI 변화율 → OpenInterestAnalysis 변환."""
-        # 방향·색상
+        # 방향
         if oi_change_pct > 5:
-            direction  = "유입↑"
-            color_hint = "increasing"
+            direction = "유입↑"
         elif oi_change_pct < -5:
-            direction  = "이탈↓"
-            color_hint = "decreasing"
+            direction = "이탈↓"
         else:
-            direction  = "보합"
-            color_hint = "stable"
+            direction = "보합"
 
         # 등급 (방향 인식)
         abs_oi = abs(oi_change_pct)
@@ -49,14 +44,5 @@ class OpenInterestPanel:
             elif abs_oi >= 5:  grade = "소감 🟡  (소폭 감소)"
             else:              grade = "보합 ⚪  (포지션 변화 미미)"
 
-        # Sort by 점수
-        score_4tf = 1 if oi_change_pct > 0 else 0
-
-        return OpenInterestAnalysis(
-            change_pct=round(oi_change_pct, 2),
-            direction=direction,
-            color_hint=color_hint,
-            grade=grade,
-            score_4tf=score_4tf,
-        )
+        return OpenInterestAnalysis(direction=direction, grade=grade)
 
