@@ -62,6 +62,17 @@ class ProhibitionFilter:
         if flags.common_new and days_listed < _NEW_DAYS_MIN:
             return FilterResult(True, f"신규 상장 {days_listed}일 — {_NEW_DAYS_MIN}일 경과 전 거래 금지")
 
+        # 판정 입력 조회 실패 → 그 값을 쓰는 항목이 켜진 방향만 진입 보류 (2026-12-04 — 기존: 0%·9999일로 보고 통과)
+        # 키가 없으면(백테스트) 모두 확인된 값
+        if flags.common_new and not ind_data.get("_days_known", True):
+            return FilterResult(True, "상장일 미확인 — 재조회 대기")
+        missing = ind_data.get("_g8_missing", ())
+        if "fr" in missing and (flags.common_liq or flags.common_fr
+                                or (side == PositionSide.LONG and flags.long_fomo)):
+            return FilterResult(True, "펀딩비 조회 실패 — 다음 상세 갱신까지 진입 보류")
+        if "oi" in missing and side == PositionSide.SHORT and flags.short_accum:
+            return FilterResult(True, "OI 조회 실패 — 다음 상세 갱신까지 진입 보류")
+
         # Player 태그 금지 항목(청산 헌터·FOMO 극단·세력 매집) 판정 데이터가 없으면 진입 보류
         _uses_player = (flags.common_hunter
                         or (side == PositionSide.LONG and flags.long_fomo)

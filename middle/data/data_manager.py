@@ -356,6 +356,8 @@ class MiddleDataManager:
         self._chart_fail:     dict[str, float] = {}      # tf → 차트 전용 조회 실패 시각 (_OHLCV_RETRY_SEC 안 재조회 안 함)
         self._ws_update_count: int = 0   # rebuild_ranking_rows 주기 카운터
         self._running: bool = False      # auto_refresh_loop 실행 여부
+        self._loop_gen: int = 0          # START 회차 — 이전 회차 루프가 남아 이중 갱신되지 않게
+        self._onboard_ok: bool = False   # 마지막 상장일(exchangeInfo) 조회 성공 여부 — 실패면 60초마다 재조회
         self._last_refresh_error:      str   = ""
         self._last_refresh_error_time: float = 0.0
 
@@ -366,6 +368,7 @@ class MiddleDataManager:
         if self._running:
             return   # 이미 실행 중이면 무시
         self._running = True
+        self._loop_gen += 1
         self._ws_ticker = WebSocketTicker(on_update=self._on_ws_ticker_update)
         self._ws_ticker.start()
         self._ws_klines = WebSocketKlines(on_closed=self._on_kline_closed)
@@ -472,6 +475,7 @@ class MiddleDataManager:
             cached["_days_listed"] = (
                 _days_since_listing(ob) if ob else 9999
             )
+            cached["_days_known"] = bool(ob)   # False = 상장일 미확인 → 엔진 common_new 진입 보류
             return cached
         tkr = self._tkr_map.get(symbol)
         if tkr:
@@ -893,6 +897,7 @@ class MiddleDataManager:
         STAGE3: 매분 봉 마감 + 8초 — 7TF klines 갱신(마감된 TF만 새 봉 조회) → TF정렬·ATR%·EMA·4TF별점
         STAGE1: 클릭 즉시 — request_selected() 에서 처리
         """
+        gen = self._loop_gen   # STOP 후 5초 안에 다시 START하면 이 루프는 끝나고 새 루프만 돈다 (2026-12-04)
         # ── 초기 실행 ─────────────────────────────────────────
         self._refresh_tickers()
         self._fetch_onboard_map()
@@ -906,7 +911,7 @@ class MiddleDataManager:
 
         while self._running:
             time.sleep(_LOOP_BASE)   # 5초 대기 (기본 단위)
-            if not self._running:
+            if not self._running or gen != self._loop_gen:
                 break
             _elapsed += _LOOP_BASE
 
@@ -962,6 +967,8 @@ class MiddleDataManager:
             if _elapsed >= 3600:
                 threading.Thread(target=self._fetch_onboard_map, daemon=True).start()
                 _elapsed = 0
+            elif not self._onboard_ok and _elapsed % 60 == 0 and rate_gate.remaining() <= 0:
+                threading.Thread(target=self._fetch_onboard_map, daemon=True).start()   # 실패 → 60초마다 재조회
 
     # ══ 가격 예고 (화면 표시 전용 — 엔진·백테스트 미사용) ══════════
 
@@ -1169,6 +1176,10 @@ class MiddleDataManager:
                 self._fr_cache[symbol] = fr
         return fr
 
+    def _oi_ok(self, symbol: str) -> bool:
+        """마지막 OI 조회가 실제 값인지 (실패·이력 3개 미만이면 False — fetch_changes는 이때 0.0 반환)."""
+        return getattr(self._oi_svc, "status", {}).get(symbol, (0.0, True))[1]
+
     def _refresh_topn_scores(self, n: int = 100) -> None:
         """STAGE2: 상위 N개 심볼 L/S·FR·OI 병렬 갱신 (5스레드, ~15초).
         Sharp Rise·Decline 별점·필터 정확도 및 장 단계 실데이터화.
@@ -1212,7 +1223,7 @@ class MiddleDataManager:
                         # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 둘 다 받았으면 재계산 입력도 최신으로.
                         # 엔진 종목은 매분 상세 갱신(refresh_detail_now)이 맡으므로 엔진 입력은 바꾸지 않음
                         if ls and fr and sym in self._deriv_cache:
-                            self._deriv_cache[sym] = (fr, oi, ls, oi_1h, now_s)
+                            self._deriv_cache[sym] = (fr, oi if self._oi_ok(sym) else None, ls, oi_1h, now_s)
                     self._ind_cache[sym] = ind
             except Exception:
                 pass
@@ -1554,6 +1565,7 @@ class MiddleDataManager:
         return top + extra
 
     def _fetch_onboard_map(self) -> None:
+        ok = False
         try:
             ei = self._client.fetch_exchange_info()
             if ei:
@@ -1562,8 +1574,10 @@ class MiddleDataManager:
                 with self._lock:
                     self._onboard_map = m
                     self._tradfi_syms = tf
+                ok = True
         except Exception:
             pass
+        self._onboard_ok = ok
 
     def _refresh_detail(self, symbol: str) -> None:
         """선택 심볼 전체 지표 갱신 (REST)."""
@@ -1577,6 +1591,8 @@ class MiddleDataManager:
             # 파생 데이터
             fr  = self._get_funding(symbol)
             oi, oi_1h = self._oi_svc.fetch_changes(symbol)
+            if not self._oi_ok(symbol):
+                oi = None   # 조회 실패·이력 부족 — 실제 0%와 구분 (엔진 G8 '세력 매집' 보류)
             ls  = self._ls_svc.fetch(symbol)
             deriv_ts = time.time()   # 파생 데이터 조회 시각 — WS 봉 마감 재계산도 이 시각 기준 (재계산 시각 아님)
 
@@ -1600,7 +1616,8 @@ class MiddleDataManager:
                         deriv_ts: float = 0.0) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
         oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · deriv_ts: 파생 데이터 조회 시각.
-        롱숏·FR 조회 실패(None)면 엔진 입력은 기존대로 50%·0%(백테스트 중립값과 같음), 성공 시각은 0 → 채점 보류."""
+        롱숏·FR·OI 조회 실패(None)면 값은 기존대로 50%·0%·0%, 롱숏·FR 성공 시각은 0 → 채점 보류.
+        엔진은 실패한 값을 쓰는 G8 금지 항목의 진입을 보류한다 (_player_keys None·_g8_missing)."""
         try:
             # 지표 계산 (1h 기준)
             b1h  = bars.get("1h", [])
@@ -1624,7 +1641,7 @@ class MiddleDataManager:
             # 파생 값
             fr_pct   = fr.funding_rate * 100.0 if fr else 0.0
             long_pct = ls.long_account_pct  if ls else 50.0
-            oi_chg   = oi
+            oi_chg   = oi if oi is not None else 0.0
 
             # 청산 근접도
             liq = LiquidationProximityPanel.estimate(atr, fr_pct, long_pct)
@@ -1656,6 +1673,9 @@ class MiddleDataManager:
                 ls_ts=deriv_ts if ls else 0.0, fr_ts=deriv_ts if fr else 0.0,
                 atr_ready=len(b1h) >= _ATR_MIN_BARS,
             )
+
+            # 조회 실패한 엔진 G8 입력 — ProhibitionFilter가 이 값을 쓰는 금지 항목만 진입 보류 (2026-12-04)
+            ind["_g8_missing"] = tuple(k for k, v in (("fr", fr), ("oi", oi)) if v is None)
 
             # volume_ratio — 1m 최근 봉 / 20봉 평균
             b1m_d = bars.get("1m", [])

@@ -229,6 +229,23 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         if self._reverting_sym:             # 되돌림 재진입 차단
             return
         sym = self._shared_sym.get()
+        if not sym and self._engine is not None:
+            # 거래 중·포지션 보유 중 배정 해제(3열 '✓ Assigned' 재클릭) 차단 — 심볼 교체 차단과 같은 방식
+            # (2026-12-04 — 기존: 화면만 '미배치'로 바뀌고 엔진은 계속 진입, 헤더 STOP으로도 멈추지 않음)
+            _st = self._engine.get_state()
+            _has_pos = self._engine.has_open_positions()
+            if _st.symbol and (_has_pos or self._trading_active or _st.running):
+                from tkinter import messagebox as _mb
+                _mb.showwarning(
+                    "포지션 보유 중" if _has_pos else "거래 활성화 중",
+                    "포지션이 열려 있어 배정을 해제할 수 없습니다.\n청산 후 해제하세요." if _has_pos else
+                    "거래가 활성화되어 있어 배정을 해제할 수 없습니다.\n[거래 정지] 후 해제하세요.")
+                self._reverting_sym = True
+                try:
+                    self._shared_sym.set(_st.symbol)
+                finally:
+                    self._reverting_sym = False
+                return
         if sym:
             # 거래 중 심볼 교체 감지 — 엔진 심볼과 다른 경우에만 판정
             if self._engine is not None:

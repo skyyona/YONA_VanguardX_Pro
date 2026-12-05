@@ -406,6 +406,16 @@ class _Col1Mixin:
         if old_children:
             self.after(0, lambda oc=old_children: self._destroy_old_rows(oc))
 
+        # ⑦ 스크롤 범위를 새 목록 길이에 맞춤
+        self._inner.after(50, self._fit_scrollregion)
+
+    def _fit_scrollregion(self) -> None:
+        """목록 프레임이 스크롤로 화면 밖에 있으면 Tk가 크기를 바꾸지 않아 <Configure>가 오지 않는다 —
+        긴 목록을 내린 뒤 짧은 목록으로 바뀌면 옛 스크롤 범위가 남아 빈 화면이 되던 문제 (2026-12-04)."""
+        cv = self._rank_cv
+        cv.update_idletasks()
+        cv.configure(scrollregion=cv.bbox("all"))
+
     def _destroy_old_rows(self, old_children: list) -> None:
         """pack_forget된 old 행들을 백그라운드에서 일괄 정리."""
         for w in old_children:
@@ -1222,6 +1232,8 @@ class _Col1Mixin:
                 return   # 가격 데이터 없는 모드 — 소프트 갱신 불필요
             if not self._row_frames:
                 # 앱 시작 직후 or 목록 비어있을 때 → 전체 rebuild로 즉시 표시
+                #   빈 목록에서 누른 Time Fix는 해제 — 새 목록이 기준가 없이 고정되던 문제 (2026-12-04)
+                self._release_time_fix_for_rebuild()
                 self._rebuild_ranking_rows()
             else:
                 self._do_soft_ranking_update()

@@ -676,7 +676,8 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         global _data_mgr
         if _data_mgr is not None:
             _data_mgr.stop_auto_refresh()
-        # 1열 빈 화면
+        # 1열 빈 화면 — Time Fix 해제 (재START 후 새 목록이 이전 순위·기준가로 고정되던 문제, 2026-12-04)
+        self._release_time_fix_for_rebuild()
         self._rebuild_ranking_rows()
         # 헤더 초기 메시지 복원
         self._set_header_message("▶  상단 모듈의  [ START ]  버튼을 눌러 시작하세요")

@@ -157,6 +157,7 @@ def test_a_start_fetches_fresh_and_stop_cancels(root, monkeypatch):
     assert [e.symbol for e in p._pending_cache] == ["NEWUSDT"] and p._pending_after_id is not None
     p._stop_chart_timer = p._stop_analysis_timer = p._clear_analysis_panels = lambda: None
     p._clear_btn = None
+    p._time_fixed = False   # MiddlePanel.__init__ 기본값 (STOP 때 Time Fix 해제 확인용)
     del p.after_cancel
     p.on_app_stop()
     assert p._pending_after_id is None                       # STOP → 1분 타이머 중지
