@@ -248,9 +248,9 @@ def test_t9_col1_met_items_full_marks_only_and_stars(dm):
         rows = {s: _walk_texts(f) for f, s in p._row_frames}
         r2 = FourTFScorer.calc_score("S2USDT")
         assert r2["scores"]["align"] == 1 and r2["scores"]["macro"] == 1
-        assert "★★★★★" in rows["S1USDT"] and any("✅ 6/6 전부 충족!  (총 10/10점)" in x for x in rows["S1USDT"])
+        assert "★★★★★" in rows["S1USDT"] and any("✅ 6/6 충족" in x for x in rows["S1USDT"])
         # 수정 전: 부분 점수도 충족으로 세어 '8/8 전부 충족'
-        assert any("✅ 4/6 충족 · 부족: 단기일치, 일일강도" in x for x in rows["S2USDT"]), rows["S2USDT"]
+        assert any("4/6 · 부족 2" in x for x in rows["S2USDT"]), rows["S2USDT"]   # 부분 점수(단기일치·일일강도) = 부족 2
     finally:
         root.destroy()
 

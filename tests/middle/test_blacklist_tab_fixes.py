@@ -78,7 +78,7 @@ def _click_check(p, tree, row, checked):
 
 @pytest.mark.parametrize("status, msg", [("ok", "감지된 심볼 없음"),
                                          ("loading", "Settling 조회 중..."),
-                                         ("failed", "Settling 조회 실패 — 앱 재시작 시 다시 조회")])
+                                         ("failed", "Settling 조회 실패 — 5분 자동 감지 때 다시 확인")])
 def test_b1_guide_row_not_checked_or_added(root, bl, status, msg):
     p = _panel(root, [], status)
     row = p._t_tree.get_children()[0]
@@ -263,7 +263,7 @@ def _auto_panel(root, monkeypatch, info, trading=()):
 
 
 def test_auto_refresh_uses_cache_and_reschedules(root, bl, monkeypatch):
-    p, dm = _auto_panel(root, monkeypatch, _ei(XXXUSDT="SETTLING", YYYUSDT="BREAK", ZZZUSDT="TRADING"))
+    p, dm = _auto_panel(root, monkeypatch, _ei(XXXUSDT="SETTLING", YYYUSDT="TRADING_HALT", ZZZUSDT="TRADING"))
     p._auto_settling_refresh()
     rows = [p._t_tree.item(r, "values") for r in p._t_tree.get_children()]
     assert [(v[2], v[4]) for v in rows] == [("XXXUSDT", "SETTLING"), ("YYYUSDT", "HALT")]
@@ -281,7 +281,7 @@ def test_tab_open_uses_cache_without_fetch(root, bl, monkeypatch):
 def test_auto_release_resumed_symbols_except_manual(root, bl, monkeypatch):
     for sym, st in (("AAAUSDT", "SETTLING"), ("BBBUSDT", "MANUAL"), ("CCCUSDT", "HALT"), ("DDDUSDT", "DELISTED")):
         bl.add(sym, status=st)
-    p, _ = _auto_panel(root, monkeypatch, _ei(AAAUSDT="TRADING", BBBUSDT="TRADING", CCCUSDT="BREAK"),   # DDD 거래소에 없음
+    p, _ = _auto_panel(root, monkeypatch, _ei(AAAUSDT="TRADING", BBBUSDT="TRADING", CCCUSDT="TRADING_HALT"),   # DDD 거래소에 없음
                        trading={"AAAUSDT", "BBBUSDT"})
     p._refresh_blacklist_ui()
     p._auto_settling_refresh()
@@ -297,7 +297,7 @@ def test_auto_refresh_keeps_checks_and_skips_unchanged(root, bl, monkeypatch):
     before = p._t_tree.get_children()
     p._auto_settling_refresh()                                                          # 변화 없음 — 다시 그리지 않음
     assert p._t_tree.get_children() == before and p._checked_settling == {"XXXUSDT"}
-    dm.info = _ei(XXXUSDT="SETTLING", YYYUSDT="SETTLING", WWWUSDT="BREAK")              # 새 감지 종목
+    dm.info = _ei(XXXUSDT="SETTLING", YYYUSDT="SETTLING", WWWUSDT="TRADING_HALT")       # 새 감지 종목
     p._auto_settling_refresh()
     vals = {p._t_tree.item(r, "values")[2]: p._t_tree.item(r, "values")[1] for r in p._t_tree.get_children()}
     assert vals == {"WWWUSDT": "☐", "XXXUSDT": "☑", "YYYUSDT": "☐"} and p._checked_settling == {"XXXUSDT"}
@@ -374,7 +374,7 @@ def test_settling_fetch_failure_logged(root, bl, monkeypatch, caplog):
 # ── N-1 · N-2 ─────────────────────────────────────────────────
 def test_tab_open_after_auto_refresh_renders(root, bl, monkeypatch):
     """N-1 — 탭을 열기 전에 5분 자동 감지가 먼저 돌아도 탭 첫 표시에 목록이 그려진다 (실앱 순서 그대로, 상태 되돌림 없음)."""
-    dm = _CacheDM(_ei(XXXUSDT="SETTLING", YYYUSDT="BREAK"))
+    dm = _CacheDM(_ei(XXXUSDT="SETTLING", YYYUSDT="TRADING_HALT"))
     monkeypatch.setattr(_ctx, "_data_mgr", dm)
     p = MiddlePanel.__new__(MiddlePanel)
     p._checked_settling, p._checked_blacklist, p._row_frames = set(), set(), []

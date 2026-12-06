@@ -1,7 +1,7 @@
 ﻿"""
 middle/col3_analysis_panels/technical_analysis/vwap.py
 VWAP — Volume Weighted Average Price 이탈률
-(현재가 - VWAP) / VWAP × 100 (%) — 5분봉 최근 79개 창(약 6.6시간, 세션 VWAP 아님), 거래대금 가중
+(현재가 - VWAP) / VWAP × 100 (%) — 5분봉 최근 79개 창(약 6.6시간, 세션 VWAP 아님), 거래량(코인 수량) 가중
 3열 기술 분석 표시·에너지 VWAP 위치에 사용 (엔진 진입 판정에는 미사용)
 """
 from __future__ import annotations
@@ -39,8 +39,8 @@ class VWAP:
         cum_v  = 0.0
         for b in bars:
             typical = (b.high + b.low + b.close) / 3.0
-            cum_pv += typical * b.quote_volume
-            cum_v  += b.quote_volume
+            cum_pv += typical * b.volume
+            cum_v  += b.volume
 
         if cum_v <= 0:
             return VWAPResult(0.0, 0.0, "거래량 없음", "near")

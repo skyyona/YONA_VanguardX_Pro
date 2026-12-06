@@ -89,7 +89,8 @@ class WebSocketKlines:
         self._intentional_close = True
         if self._ws is not None:
             try:
-                self._ws.close()   # 의도적 종료 — _loop에서 딜레이 없이 즉시 재연결
+                # timeout=0: 상대 종료 응답을 기다리지 않음 — 기본값은 최대 3초 대기, 화면 스레드(클릭·차트·STOP)가 멈췄음 (2026-12-05)
+                self._ws.close(timeout=0)   # 의도적 종료 — _loop에서 딜레이 없이 즉시 재연결
             except Exception:
                 pass
 
@@ -99,7 +100,7 @@ class WebSocketKlines:
         self._connected = False
         if self._ws is not None:
             try:
-                self._ws.close()   # 의도적 종료
+                self._ws.close(timeout=0)   # 의도적 종료 — 상대 종료 응답 대기 없음 (set_symbol과 같음)
             except Exception:
                 pass
 

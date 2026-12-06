@@ -6,6 +6,7 @@ tests/middle/test_col_dedupe.py
 import threading
 import time
 import tkinter as tk
+import types
 
 import pytest
 
@@ -55,6 +56,7 @@ def _dm(monkeypatch, ind: dict) -> MiddleDataManager:
     m._engine_sym = m._last_detail_sym = ""
     m._lock, m._forecast, m._forecaster = threading.Lock(), {}, Forecaster(None)   # 가격 예고 — 판정식 없음
     m._ohlcv_cache, m._fr_hours = {}, {}   # 3열 엔진 판단 G2 15m 봉·펀딩비 정산 간격 — 없음 (2026-11-29)
+    m._oi_svc = types.SimpleNamespace(status={s: (_ts, True) for s in ind})   # OI 조회 성공 (종합분석 파생 줄 deriv_ready, B11)
     monkeypatch.setattr(_ctx, "_data_mgr", m)
     return m
 

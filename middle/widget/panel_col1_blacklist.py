@@ -73,8 +73,9 @@ class _Col1BlacklistMixin:
         t_tree.tag_configure("settling_even", background=DARK_ROW_EVN, foreground=ORANGE)
         t_tree.tag_configure("halt_odd",      background=DARK_ROW_ODD, foreground=DIM_TEXT)
         t_tree.tag_configure("halt_even",     background=DARK_ROW_EVN, foreground=DIM_TEXT)
-        t_tree.tag_configure("warn_odd",      background=DARK_ROW_ODD, foreground=NEGATIVE)
-        t_tree.tag_configure("warn_even",     background=DARK_ROW_EVN, foreground=NEGATIVE)
+        t_tree.tag_configure("warning_odd",   background=DARK_ROW_ODD, foreground=NEGATIVE)   # settling.py color_hint "warning" (A3)
+        t_tree.tag_configure("warning_even",  background=DARK_ROW_EVN, foreground=NEGATIVE)
+        t_tree.tag_configure("dim_odd",       background=DARK_ROW_ODD, foreground=DIM_TEXT)   # 안내 행 (_render_settling_tree)
 
         t_sb = ttk.Scrollbar(t_ctr, orient="vertical", command=t_tree.yview)
         t_tree.configure(yscrollcommand=t_sb.set)
@@ -347,7 +348,7 @@ class _Col1BlacklistMixin:
                                tags=(tag,))
         else:
             _msg = {"loading": "Settling 조회 중...",
-                    "failed":  "Settling 조회 실패 — 앱 재시작 시 다시 조회"}.get(
+                    "failed":  "Settling 조회 실패 — 5분 자동 감지 때 다시 확인"}.get(   # _auto_settling_refresh (A6)
                         getattr(self, "_settling_status", "ok"), "감지된 심볼 없음")
             t_tree.insert("", "end",
                           values=("", "", _msg, "", ""),
@@ -377,10 +378,11 @@ class _Col1BlacklistMixin:
         entries = _ctx._bl_mgr.get_all()
         for idx, entry in enumerate(entries):
             parity = "odd" if idx % 2 == 0 else "even"
-            # settling.py _label() 매핑(SETTLING/HALT/EOD/DELISTING/DELISTED)
-            # + 수동 추가(MANUAL) 전체 상태를 누락 없이 커버
-            if entry.status in ("DELISTED", "DELISTING"):              color = "neg"
-            elif entry.status in ("SETTLING", "HALT", "MANUAL", "EOD"): color = "ora"
+            # settling.py _label() 매핑(SETTLING/PRE_SETTLE/HALT/CANCEL_ONLY/DELISTING/DELISTED/CLOSE)
+            # + 수동 추가(MANUAL) 전체 상태를 누락 없이 커버 (EOD = A4 이전 등록분)
+            if entry.status in ("DELISTED", "DELISTING", "CLOSE"):     color = "neg"
+            elif entry.status in ("SETTLING", "PRE_SETTLE", "HALT", "CANCEL_ONLY",
+                                  "MANUAL", "EOD"):                     color = "ora"
             else:                                                       color = "dim"
             chg_txt, _ = self._get_change_str(entry.symbol)
             b_tree.insert("", "end",

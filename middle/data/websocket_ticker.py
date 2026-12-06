@@ -73,7 +73,7 @@ class WebSocketTicker:
         self._connected = False
         if self._ws:
             try:
-                self._ws.close()
+                self._ws.close(timeout=0)   # 상대 종료 응답 대기 없음 — 기본값은 최대 3초 화면 스레드(STOP) 멈춤 (2026-12-05)
             except Exception:
                 pass
 

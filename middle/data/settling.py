@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Binance 비정상 거래 상태 코드
+# Binance USDⓈ-M 선물 비정상 거래 상태 코드 — 공식 Contract status 목록 중 TRADING·PENDING_TRADING(Pending Listing 담당) 제외
+# https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition
+# (BREAK·END_OF_DAY는 현물 전용 상태라 선물 exchangeInfo에 나오지 않음 — A4)
 _SETTLING_STATUSES = frozenset({
-    "SETTLING", "BREAK", "END_OF_DAY",
+    "PRE_SETTLE", "SETTLING", "CLOSE",
     "PRE_DELIVERING", "DELIVERING", "DELIVERED",
+    "TRADING_HALT", "TRADING_CANCEL_ONLY",
 })
 
 
@@ -46,20 +49,20 @@ class SettlingDetector:
     @staticmethod
     def _label(status: str) -> str:
         mapping = {
-            "SETTLING":         "SETTLING",
-            "BREAK":            "HALT",
-            "END_OF_DAY":       "EOD",
-            "PRE_DELIVERING":   "DELISTING",
-            "DELIVERING":       "DELISTING",
-            "DELIVERED":        "DELISTED",
-        }
+            "SETTLING":            "SETTLING",
+            "TRADING_HALT":        "HALT",
+            "TRADING_CANCEL_ONLY": "CANCEL_ONLY",
+            "PRE_DELIVERING":      "DELISTING",
+            "DELIVERING":          "DELISTING",
+            "DELIVERED":           "DELISTED",
+        }   # PRE_SETTLE·CLOSE는 상태 코드 그대로 표시
         return mapping.get(status, status)
 
     @staticmethod
     def _color_hint(status: str) -> str:
-        if status in ("SETTLING", "END_OF_DAY"):
+        if status in ("SETTLING", "PRE_SETTLE"):
             return "settling"
-        if status == "BREAK":
+        if status in ("TRADING_HALT", "TRADING_CANCEL_ONLY"):
             return "halt"
         return "warning"
 

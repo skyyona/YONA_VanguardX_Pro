@@ -154,7 +154,7 @@ def test_rest_refresh_keeps_newer_cached_bars():
     dm._oi_svc = types.SimpleNamespace(fetch_changes=lambda s: (0.0, 0.0))
     dm._ls_svc = types.SimpleNamespace(fetch=lambda s: None)
     got = []
-    dm._compute_detail = lambda sym, bars, fr, oi, ls, oi_1h=0.0, deriv_ts=0.0: got.append(bars)
+    dm._compute_detail = lambda sym, bars, fr, oi, ls, oi_1h=0.0, deriv_ts=0.0, bars_ok=True: got.append(bars)
     dm._refresh_detail("AUSDT")
     assert got[0]["1m"] is cached_1m
     assert got[0]["5m"][-1].close_time == _END - 1

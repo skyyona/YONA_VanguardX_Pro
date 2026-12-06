@@ -18,7 +18,8 @@ _INFO = {"symbols": [
     {"symbol": "CCCUSDT", "status": "TRADING", "onboardDate": 50},
     {"symbol": "DDDUSDC", "status": "PENDING_TRADING", "onboardDate": 10},
     {"symbol": "EEEUSDT", "status": "SETTLING"},
-    {"symbol": "FFFUSDT", "status": "BREAK"},
+    {"symbol": "FFFUSDT", "status": "TRADING_HALT"},
+    {"symbol": "IIIUSDT", "status": "BREAK"},          # 현물 전용 상태 — 선물 감지 대상 아님 (A4)
     {"symbol": "GGGUSDT", "status": "DELIVERED"},
     {"symbol": "HHHUSDC", "status": "SETTLING"},
 ]}
@@ -67,6 +68,6 @@ def test_pending_exchange_info_failure_is_none():
 def test_settling_entries():
     assert SettlingDetector.detect(_dm(_Client(_INFO, {})).fetch_exchange_info()) == [
         SettlingEntry("EEEUSDT", "SETTLING", "SETTLING", "settling"),
-        SettlingEntry("FFFUSDT", "BREAK", "HALT", "halt"),
+        SettlingEntry("FFFUSDT", "TRADING_HALT", "HALT", "halt"),
         SettlingEntry("GGGUSDT", "DELIVERED", "DELISTED", "warning"),
     ]

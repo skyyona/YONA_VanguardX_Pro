@@ -34,10 +34,10 @@ class DerivativeVerdictPanel:
 
     @staticmethod
     def analyze(
-        oi_change_pct:  float,
-        player_tags:    list,          # PlayerTag 리스트
-        fr_pct:         float = 0.0,   # 펀딩비 %
-        long_pct:       float = 50.0,  # 롱 계좌 비율 %
+        oi_change_pct:  float | None,  # None = OI 미수신 (조회 실패·이력 부족)
+        player_tags:    list | None,   # PlayerTag 리스트 · None = 롱숏·펀딩비 미수신 (Player 판정 보류)
+        fr_pct:         float | None = 0.0,    # 펀딩비 % · None = 미수신 (주의 줄 없음)
+        long_pct:       float | None = 50.0,   # 롱 계좌 비율 % · None = 미수신 (위험 줄 없음)
         leverage:       int   = 10,    # 하루 펀딩비 계산 레버리지 (엔진 모드 설정 — 없으면 권장)
         leverage_src:   str   = "엔진", # 레버리지 출처 표시 ("엔진" | "권장")
         interval_h:     int   = 8,     # 정산 간격(시간) — data_manager.funding_interval_hours
@@ -45,14 +45,17 @@ class DerivativeVerdictPanel:
         """OI·Player·FR·L/S → 파생 종합 판단 라인 생성."""
 
         # ① 파생 요약 라인
-        oi_txt   = f"OI(10분) {oi_change_pct:+.1f}%"   # 10분 OI 변화 — Sharp·4TF·Newly 'OI(1h)'와 구분
+        # 10분 OI 변화 — Sharp·4TF·Newly 'OI(1h)'와 구분 · 미수신은 0%로 표시하지 않음 (B11)
+        oi_txt   = "OI(10분) 미수신" if oi_change_pct is None else f"OI(10분) {oi_change_pct:+.1f}%"
         # 태그 이름 전체 (기존 앞 두 단어 절단 — '🐋 고래 매도'가 '🐋 고래'로 잘려 매수·매도 구분 불가, 2026-12-01 H6)
         # 줄 길이 때문에 강도순 2개까지, 나머지는 '외 N'
         player_txt = (
             "·".join(t[0] for t in player_tags[:2]) + (f" 외 {len(player_tags) - 2}" if len(player_tags) > 2 else "")
-            if player_tags else "세력 감지 없음"
+            if player_tags else "Player 판정 보류" if player_tags is None else "세력 감지 없음"
         )
-        if oi_change_pct > 5:
+        if oi_change_pct is None:
+            oi_suffix, oi_col = "→ OI 수신 후 판단", _ORANGE
+        elif oi_change_pct > 5:
             oi_suffix, oi_col = "→ 자금 유입·상승 압력", _POSITIVE
         elif oi_change_pct < -5:
             oi_suffix, oi_col = "→ 자금 유출·하락 압력", _NEGATIVE
@@ -69,7 +72,7 @@ class DerivativeVerdictPanel:
         # ② 주의 라인 (FR 과열 시) — 실제 정산 간격·지불 방향 (FR > 0 롱 지불·숏 수취, FR < 0 반대)
         #    기존: 하루 3회 고정·방향 없이 '비용' (2026-11-29)
         warnings: list[DerivativeVerdict] = []
-        if abs(fr_pct) > 0.03:
+        if fr_pct is not None and abs(fr_pct) > 0.03:
             daily = daily_funding_pct(fr_pct, interval_h, leverage)
             payer, receiver = ("롱", "숏") if fr_pct > 0 else ("숏", "롱")
             warnings.append(DerivativeVerdict(
@@ -81,7 +84,9 @@ class DerivativeVerdictPanel:
 
         # ③ 위험 라인 (L/S 과쏠림 시)
         risks: list[DerivativeVerdict] = []
-        if long_pct > 75:
+        if long_pct is None:
+            pass
+        elif long_pct > 75:
             risks.append(DerivativeVerdict(
                 prefix="위험 ",
                 summary=f"롱 {long_pct:.0f}% 쏠림",

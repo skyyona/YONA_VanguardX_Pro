@@ -113,7 +113,7 @@ def _panel(root, monkeypatch, ind, mode="Sharp rise", gates=GATES, hours=None, d
     monkeypatch.setattr(_ctx, "_data_mgr", d)
     holder = {"ind": ind}
     for name, val in (("get_ind", lambda s: holder["ind"]), ("get_listing_days", lambda s: days),
-                      ("fr_ready", lambda s: False), ("bars_ready", lambda s: bars_ok)):
+                      ("fr_ready", lambda s: False), ("bars_ready", lambda s: bars_ok), ("ind_ready", lambda s: bars_ok)):
         monkeypatch.setattr(col3, name, val)
     p = MiddlePanel.__new__(MiddlePanel)
     tk.Frame.__init__(p, root)
@@ -199,10 +199,10 @@ def test_indicators_not_ready_and_short_history(root, monkeypatch):
     assert t.count("데이터 부족 (1h 10봉)") == 3                                 # RSI·BPR·ATR
     assert "엔진 4TF ATR 범위 1.85~6.00% — ATR 데이터 부족 (엔진 G4 건너뜀)" in t   # 기존 ❌ (엔진은 통과)
     p._sort_mode = "Sharp rise"
-    monkeypatch.setattr(col3, "bars_ready", lambda s: False)
+    monkeypatch.setattr(col3, "ind_ready", lambda s: False)       # 봉 지표는 있어도 롱숏·펀딩비 미수신 → 채점 보류 (B-m8)
     holder["ind"] = _ind()
     p._refresh_indicators()
-    assert "🎯 Sharp rise VSS 점수 — 갱신 대상 밖·데이터 준비 중" in _texts(p._ind_f)
+    assert "🎯 Sharp rise VSS 점수 — 채점 보류 (갱신 대상 밖·롱숏·펀딩비 미수신)" in _texts(p._ind_f)
 
 
 @pytest.mark.parametrize("hours, days, expect", [

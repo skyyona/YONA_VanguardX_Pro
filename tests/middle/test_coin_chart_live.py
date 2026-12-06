@@ -128,7 +128,7 @@ class _FakeApp:
         self.on_open(self)
         self.ev.wait(3.0)
 
-    def close(self):
+    def close(self, **kw):           # 실제 close(timeout=...) 인자 허용
         self.ev.set()
 
 

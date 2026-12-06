@@ -59,6 +59,8 @@ class _Col2Mixin:
             tf_d   = ind.get(tf_key, {})          # KeyError 방지
             arrow  = tf_d.get("dir", "↔")
             col    = tf_d.get("col", DIM_TEXT)
+            if not tf_d.get("k_series"):
+                arrow, col = "—", DIM_TEXT   # 봉 부족·준비 전 — MTF 탭 '데이터 부족'과 같은 표시 (기존: 노란 ↔, 2026-12-05)
             btn_text = f" {tf_label}{arrow} "
             tk.Radiobutton(
                 self._tf_bar,

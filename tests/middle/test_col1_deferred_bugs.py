@@ -232,4 +232,4 @@ def test_settling_load_in_worker_and_failure_message(root, monkeypatch):
         if status == "ok":
             assert sym_col == [e.symbol for e in SettlingDetector.detect(info)]
         else:
-            assert sym_col == ["Settling 조회 실패 — 앱 재시작 시 다시 조회"]
+            assert sym_col == ["Settling 조회 실패 — 5분 자동 감지 때 다시 확인"]

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from core.config import KST_TIMEZONE
 from middle.widget.constants import *
-from middle.widget.constants import _COLS, _POS, _NEG, _YEL, _ORA, _DIM, _LGR
+from middle.widget.constants import _COLS
 
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
 from middle.widget.shared_context import get_ind, _live_ranking, get_player_map
@@ -486,9 +486,11 @@ class _Col1Mixin:
             if rk is not None and rk.cget("text") != str(rank):
                 rk.configure(text=str(rank), fg=YELLOW if rank <= 3 else (ACCENT_BLUE if rank <= 10 else DIM_TEXT))
             f, bg = frame_of[s], self._row_bg(s, i)
-            if f.cget("bg") != bg:
+            old = f.cget("bg")
+            if old != bg:
                 f.configure(bg=bg)
-                self._recolor(f, bg, self._special[i])
+                # 행 배경을 쓰던 특수 칸(M4 준비·추세 단계)도 새 배경으로 — 고유 색 칸(신규 배지)만 유지 (A5)
+                self._recolor(f, bg, {w for w in self._special[i] if w.cget("bg") != old})
 
     # ─── 랭킹 행 생성 ─────────────────────────────────────────
     def _build_ranking_rows(self, data: list | None = None) -> None:
@@ -661,18 +663,19 @@ class _Col1Mixin:
                 if not _ind_v.get("_atr_ready"):
                     # 1h 봉 15개 미만(신규 상장)·조회 실패 — 0.0을 '저변동'으로 표시하지 않음 (V4)
                     _atr_txt, _atr_col = "—", DIM_TEXT
-                    _grade_txt, _grade_col = "데이터 부족 (1h 봉 15개 미만·조회 실패)", DIM_TEXT
+                    _grade_txt, _grade_col = "데이터 부족·조회 실패", DIM_TEXT   # 1h 봉 15개 미만·조회 실패 (A2: 칸 폭)
                 elif _vol_band is None:
                     _grade_txt, _grade_col = "—", DIM_TEXT
                 else:
                     # 엔진 Volatility 모드 G4와 같은 비교(반올림 전 값) — 범위 안이어도 다른 진입 조건은 별도 (진입 보장 아님)
+                    # 문구는 칸 폭(저장 배치 1열 650px에서 약 150px)에 맞춤 — 헤더가 '엔진 ATR 범위' (A2)
                     _lo, _hi = _vol_band
                     if _atr > _hi:
-                        _grade_txt, _grade_col = f"▲ 범위 초과 (>{_hi:.1f}%) — 엔진 진입 차단", ORANGE
+                        _grade_txt, _grade_col = f"▲ >{_hi:.1f}% 진입 차단", ORANGE
                     elif _atr < _lo:
-                        _grade_txt, _grade_col = f"▼ 범위 미만 (<{_lo:.2f}%) — 엔진 진입 차단", DIM_TEXT
+                        _grade_txt, _grade_col = f"▼ <{_lo:.2f}% 진입 차단", DIM_TEXT
                     else:
-                        _grade_txt, _grade_col = f"✓ 엔진 ATR 범위 ({_lo:.2f}~{_hi:.1f}%)", POSITIVE
+                        _grade_txt, _grade_col = f"✓ 범위 안 {_lo:.2f}~{_hi:.1f}%", POSITIVE
 
             # ── 4TF Optimization col4/col5 사전 계산 ──────────
             if _is_4tf:
@@ -689,18 +692,16 @@ class _Col1Mixin:
                 _sc4  = _res4["scores"]
                 # T9: 만점 받은 항목만 '충족' (단기일치 1/4·일일강도 1/2 같은 부분 점수는 부족으로 표시 — 별점과 일치)
                 _FULL4  = {"align": 4, "entry": 1, "macro": 2, "volume": 1, "oi": 1, "balance": 1}
-                _NAMES4 = {"align": "단기일치", "entry": "1m진입", "macro": "일일강도",
-                           "volume": "거래량Top10", "oi": "OI 1h증가", "balance": "추세쏠림"}
                 _hit4 = sum(1 for k, v in _sc4.items() if v >= _FULL4[k])
-                _missing4 = [_NAMES4[k] for k, v in _sc4.items() if v < _FULL4[k]]
+                _miss4 = len(_sc4) - _hit4
                 # 일일(1h·4h·1d)·단기(1m~15m) 추세 방향 — middle.analysis.trend 단일 정의
-                _trend4 = f"일{_res4['daily'].direction or '↔'} 단{_res4['short'].direction or '↔'} · "
-                if _missing4:
-                    _more = "…" if len(_missing4) > 2 else ""
-                    _4tf_txt = f"{_trend4}✅ {_hit4}/6 충족 · 부족: {', '.join(_missing4[:2])}{_more}"
+                _trend4 = f"일{_res4['daily'].direction or '↔'} 단{_res4['short'].direction or '↔'}"
+                # 칸 폭(약 150px)에 맞춰 부족 항목은 개수만 — 항목별 점수는 3열 종합분석 4TF 블록 (A2)
+                if _miss4:
+                    _4tf_txt = f"{_trend4} {_hit4}/6 · 부족 {_miss4}"
                     _4tf_col = YELLOW if _hit4 >= 5 else ORANGE      # 기존 6/8과 같은 비율
                 else:
-                    _4tf_txt = f"{_trend4}✅ {_hit4}/6 전부 충족!  (총 {_total4}/10점)"
+                    _4tf_txt = f"{_trend4} ✅ {_hit4}/6 충족"
                     _4tf_col = POSITIVE
 
             # ── Col 4 : Squeeze Str or 잠재력 크기 ────────────
@@ -761,11 +762,9 @@ class _Col1Mixin:
                                       bg=ph_bg, fg=_tag_col,
                                       font=("Segoe UI", 9, "bold"), anchor="w")
                 else:
-                    ph_bg = "#0F1F0F" if phase.startswith("◀") else (
-                            "#1F0F0F" if phase.startswith("▶") else row_bg)
-                    ph_f = tk.Frame(row, bg=ph_bg)
+                    ph_f = tk.Frame(row, bg=row_bg)
                     ph_f.pack(side="left", padx=(4, 8), fill="x", expand=True)
-                    ph_lbl = tk.Label(ph_f, text=phase, bg=ph_bg, fg=phase_color,
+                    ph_lbl = tk.Label(ph_f, text=phase, bg=row_bg, fg=phase_color,
                                       font=("Segoe UI", 9, "bold"), anchor="w")
             ph_lbl.pack(fill="both", expand=True, padx=(4, 2))
             self._special[idx].add(ph_f)
@@ -1197,19 +1196,22 @@ class _Col1Mixin:
         Tkinter에서 자식 Widget 이벤트는 부모로 전파되지 않음.
         → Button-1:  모든 자식에 직접 바인딩 → _on_select 도달
         → MouseWheel: 모든 자식에 직접 바인딩 → _rank_cv 스크롤 도달
-        skip 집합에 포함된 위젯은 건너뜀 (sym_lbl 등 특수 바인딩 유지).
+        skip 집합에 포함된 위젯은 Button-1만 건너뜀 (sym_lbl 등 특수 클릭 바인딩 유지 — 휠은 바인딩).
+        행 프레임 자신(위아래 pady 여백)도 휠 바인딩 — 행 면적 약 절반·심볼 라벨 위에서 휠이 무반응이던 문제 (A1).
         """
         if skip is None:
             skip = set()
         cv = getattr(self, "_rank_cv", None)
+        if cv is not None:
+            widget.bind("<MouseWheel>", self._on_wheel_scroll)
         for child in widget.winfo_children():
             if child in skip:
+                if cv is not None:
+                    child.bind("<MouseWheel>", self._on_wheel_scroll)
                 continue
             try:
                 child.bind("<Button-1>",
                            lambda e, s=symbol, i=idx: self._on_select(s, i))
-                if cv is not None:
-                    child.bind("<MouseWheel>", self._on_wheel_scroll)
             except Exception:
                 pass
             self._bind_row_children(child, symbol, idx, skip)
@@ -1323,13 +1325,9 @@ class _Col1Mixin:
                                     # 같은 24h 변동률에서 나오므로 한쪽만 갱신하면 같은 행에서 서로 모순된다 (2026-11-17 T-2c)
                 ph_pair = self._phase_labels.get(sym)
                 if ph_pair:
-                    ph_f, ph_lbl = ph_pair
-                    ph_bg = "#0F1F0F" if new_phase.startswith("◀") else (
-                            "#1F0F0F" if new_phase.startswith("▶") else
-                            ph_f.cget("bg"))
+                    _, ph_lbl = ph_pair
                     try:
-                        ph_f.configure(bg=ph_bg)
-                        ph_lbl.configure(text=new_phase, fg=new_ph_col, bg=ph_bg)
+                        ph_lbl.configure(text=new_phase, fg=new_ph_col)
                     except Exception:
                         pass
         except Exception:

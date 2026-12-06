@@ -210,6 +210,9 @@ class _DM:
     def funding_interval_hours(self, sym):
         return self.hours
 
+    def deriv_ready(self, sym):
+        return {"fr": True, "ls": True, "oi": True}
+
 
 def _panel(root, monkeypatch, ind, mode="24h Ticker", gates=None, days=0, size=(563, 355)):
     d = _DM(ind, gates)
@@ -281,12 +284,18 @@ def test_engine_rows_and_leverage_on_top_and_visible(root, monkeypatch):
     assert "권장 레버리지 6배 이하 (ATR 5.3%)" in t and "  · 엔진 설정 20배" in t  # 권장(현재 ATR 5.3→7, 롱 78% −1) + 엔진 설정 (F4·B4)
     assert "⛔ 엔진 차단 · 숏 전용 모드" in t
     assert "  → 롱 하루 7.2% 지불·숏 수취 (엔진 20배)" in t                      # 8h 정산 · 엔진 레버리지
-    assert any(x.startswith("변화 +40.0%  고점 대비 -16.7%") for x in t)         # 가격 예고와 같은 부호 (기존 '고점차 +20.0%')
-    assert any("OI(10분)" in x and "OI(1h)" in x for x in t)
+    assert "★ Newly Listed 분석" not in t                                        # Newly 블록은 Newly Listed 모드에서만 (2026-12-05 사용자 결정)
     assert any(x.startswith("예상폭 +") for x in t)
     lev = next(w for w in _widgets(p._verdict_f) if isinstance(w, tk.Label) and w.cget("text").startswith("권장 레버리지"))
     assert lev.winfo_ismapped()                                                  # 기존: 영역 밖으로 잘림 (B1)
     assert not any("️" in x for x in t)
+    p._sort_mode = "Newly Listed"
+    p._refresh_verdict()
+    root.update()
+    t = _texts(p._verdict_f)
+    assert "★ Newly Listed 분석" in t
+    assert any(x.startswith("변화 +40.0%  고점 대비 -16.7%") for x in t)         # 가격 예고와 같은 부호 (기존 '고점차 +20.0%')
+    assert any("OI(10분)" in x and "OI(1h)" in x for x in t)
 
 
 def test_rows_reused_when_shape_same(root, monkeypatch):
@@ -327,3 +336,20 @@ def test_mid_tab_refresh_only_visible_and_on_switch():
     p._cur_mid_tab = "tech"
     p._refresh_mid_visible()
     assert calls == ["_refresh_indicators", "_refresh_ema"]
+
+
+# ── B11: 미수신·1h 봉 부족 — 기본값을 측정값처럼 표시하지 않음 (기술·파생 탭과 같은 기준) ──
+def test_summary_and_engine_rows_hold_on_missing_data(root, monkeypatch):
+    p, d = _panel(root, monkeypatch, _ind(atr=0.0, _atr_ready=False, _bars_1h=10, oi_change=0.0))
+    d.deriv_ready = lambda s: {"fr": False, "ls": False, "oi": False}
+    p._refresh_verdict()
+    t = _texts(p._verdict_f)
+    assert "OI(10분) 미수신·Player 판정 보류" in t and "  → OI 수신 후 판단" in t   # 기존 'OI(10분) +0.0%·세력 감지 없음'
+    assert "데이터 부족 (1h 10봉)" in t and not any(x.startswith("RSI ") for x in t)   # 기존 'RSI 50·BPR …·EMA 혼조'
+    assert "권장 레버리지 보류 — ATR 데이터 부족 (1h 10봉)" in t                     # 기존 '10배 이하 (ATR 0.0%)'
+    assert t.count("예상폭 보류") == 2 and not any(x.startswith("예상폭 +") for x in t)
+    d.deriv_ready = lambda s: {"fr": True, "ls": True, "oi": True}
+    d.ind = _ind()
+    p._refresh_verdict()
+    t = _texts(p._verdict_f)
+    assert "권장 레버리지 7배 이하 (ATR 5.3%)" in t and any(x.startswith("OI(10분) +1.0%") for x in t)

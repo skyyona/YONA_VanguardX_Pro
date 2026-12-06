@@ -135,7 +135,7 @@ def test_select_sort_cross_column_sequence(mode, state):
     tab = {"4TF Optimization": "macro", "Sharp rise": "mtf", "Sharp decline": "mtf"}.get(mode, "chart")
     # 3열 다시 그리기는 분석 중(종목 선택 상태)일 때만 (2026-11-12 B-2) — 1열 재구성 뒤 새 목록 기준으로
     # 화면이 한가할 때 현재 3열 탭 갱신 (2026-11-29 B2: 기존 재구성 전 옛 목록으로 그림)
-    expected = [("tab", tab)] + ([("after", "idle", "_refresh_mid_visible")] if state == "ANALYSIS" else []) + [("rebuild",)]
+    expected = [("tab", tab)] + ([("after", "idle", "_refresh_after_sort_change")] if state == "ANALYSIS" else []) + [("rebuild",)]
     if mode == "Pending Listing":
         # P2: '로드 중'으로 먼저 바꾼 뒤(조회 시작) 재빌드 — 기존 after(0) 예약은 옛 목록을 먼저 그렸음
         expected.insert(0, ("pending_load",))
@@ -150,7 +150,7 @@ def test_select_sort_without_title_label_still_refreshes():
     p = _panel(_sort_mode="24h Ticker", _sort_btn=None, _verdict_title_lbl=None,
                _hdr_labels=[_Lbl() for _ in range(6)], _app_state="ANALYSIS", _time_fixed=False)
     p._select_sort("Volatility", _Popup())
-    assert p.calls == [("tab", "chart"), ("after", "idle", "_refresh_mid_visible"), ("rebuild",)]
+    assert p.calls == [("tab", "chart"), ("after", "idle", "_refresh_after_sort_change"), ("rebuild",)]
 
 
 # ── Time Fix 타이머: 30초마다 ANALYSIS 선택 심볼 상세 갱신 요청 ────────────
@@ -232,16 +232,18 @@ def test_assign_blacklisted_blocked(assign_ctx):
     assert p.calls == [("msg", "⛔ BADUSDT — 블랙리스트 등록 심볼이므로 배정할 수 없습니다")]
 
 
-def test_shared_sym_external_change_syncs_assign():
+@pytest.mark.parametrize("state", ["ANALYSIS", "RANKING", "IDLE"])
+def test_shared_sym_external_change_syncs_assign(state):
     shared = _Var("")
-    p = _panel(_assigned_sym="AUSDT", _shared_sym=shared)
+    p = _panel(_assigned_sym="AUSDT", _shared_sym=shared, _app_state=state)
     p._on_shared_sym_changed()                 # 하단 [Clear] → ""
     assert p._assigned_sym is None
     shared.set("BUSDT")                        # 하단에서 다른 심볼로 되돌림
     p._on_shared_sym_changed()
     assert p._assigned_sym == "BUSDT"
     p._on_shared_sym_changed()                 # 변화 없음 → 헤더 재갱신 없음
-    assert p.calls == [("header",), ("header",)]
+    # 헤더·버튼은 분석 중일 때만 다시 그림 — RANKING·IDLE은 [Clear]·STOP 전 종목 헤더·버튼이 되살아나던 문제 (B7)
+    assert p.calls == ([("header",), ("header",)] if state == "ANALYSIS" else [])
 
 
 # ── 4TF Optimization 종합분석 판정 렌더링 (FourTFScorer 점수 키만 사용) ─────

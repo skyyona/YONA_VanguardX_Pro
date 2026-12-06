@@ -123,3 +123,10 @@ def test_col3_lifecycle_needs_fr_ready(panel, monkeypatch):
     monkeypatch.setattr(_DM, "fr_ready", lambda self, sym: False)
     texts = _verdict_texts(panel, "N2USDT")
     assert "★ Newly Listed 분석" not in texts
+
+
+def test_col3_lifecycle_block_only_in_newly_mode(panel):
+    """2026-12-05 사용자 결정: 생애주기 블록은 Sort by가 Newly Listed일 때만 — 다른 모드에서는 같은 종목이라도 표시하지 않음."""
+    panel._sort_mode = "24h Ticker"
+    texts = _verdict_texts(panel, "N2USDT")
+    assert "★ Newly Listed 분석" not in texts

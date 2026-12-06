@@ -7,8 +7,6 @@ middle_panel.py __init__에서 _data_mgr, _bl_mgr 설정.
 """
 from __future__ import annotations
 
-import datetime
-
 # ── DataManager / BlacklistManager 싱글톤 참조 ───────────────
 _data_mgr = None
 _bl_mgr   = None
@@ -132,9 +130,11 @@ def get_rows(symbols: list[str]) -> dict[str, tuple]:
 
 
 def request_detail(symbol: str) -> None:
-    """선택 심볼 상세 데이터 즉시 갱신 요청 — 하단 엔진 폴링용."""
+    """엔진·배정 종목 상세 데이터 즉시 갱신 요청 — 하단 엔진 폴링용.
+    화면 선택 종목(request_selected)은 바꾸지 않는다 — 엔진 1분 요청이 선택을 엔진 종목으로 덮어 다른 종목을 보는 동안
+    2열·3열이 갱신 대상에서 빠지던 문제 (2026-12-05 C8). 갱신 내용(_refresh_detail)은 기존과 같음."""
     if _data_mgr is not None:
-        _data_mgr.request_selected(symbol)
+        _data_mgr.refresh_detail_now(symbol)
 
 
 def pin_engine_symbol(symbol: str) -> None:
@@ -234,15 +234,3 @@ def get_ticker_info(sym: str) -> tuple[float, int] | None:
         return None
     rank = _data_mgr._vol_rank.get(sym, 999)
     return tkr.price_change_pct, rank
-
-
-def get_current_sessions() -> list:
-    """현재 KST 시각 기준 활성 글로벌 세션 목록 반환."""
-    kst_h = datetime.datetime.now(
-        datetime.timezone(datetime.timedelta(hours=9))
-    ).hour
-    sessions: list[str] = []
-    if 9 <= kst_h < 18:             sessions.append("ASIA")
-    if kst_h >= 17 or kst_h < 2:   sessions.append("EU")
-    if kst_h >= 22 or kst_h < 7:   sessions.append("US")
-    return sessions

@@ -401,6 +401,7 @@ class MiddleDataManager:
         # 캐시 초기화 — STOP 후 재START 시 신선한 데이터
         with self._lock:
             self._chart_sym = ""   # 재START 후 같은 종목을 다시 그려도 4h·1d 차트 전용 봉을 새로 받게
+            self._last_detail_sym = ""   # 화면 선택 해제 — 재START 후 옛 선택 종목을 WS 구독·추가 갱신하지 않게 (2026-12-05 C8)
             self._chart_bars = {}
             self._chart_fetching = set()
             self._chart_fail = {}
@@ -446,6 +447,16 @@ class MiddleDataManager:
         threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
         if self._running and self._forecaster.ok:   # 가격 예고 — 자동 갱신 중에만 (최근 5m 마감 기준 재계산)
             threading.Thread(target=self._refresh_selected_forecast, args=(symbol,), daemon=True).start()
+
+    def clear_selected(self) -> None:
+        """화면 선택 해제(Clear Coin Analysis) — 선택 종목 추가 갱신(_refresh_targets)·메인 WS(엔진 고정 아닐 때)·차트 WS 구독 중단.
+        엔진 고정 종목은 그대로 (2026-12-05 C8 — 기존: Clear 후에도 옛 종목을 계속 구독·갱신 대상으로 둠)."""
+        with self._lock:
+            self._last_detail_sym = ""
+            pinned = bool(self._engine_sym)
+        if self._ws_klines is not None and not pinned:
+            self._ws_klines.set_symbol("")
+        self.set_chart_symbol("")
 
     def set_engine_symbol(self, symbol: str) -> None:
         """거래 엔진 종목 고정("" = 해제). 고정 중에는 WS klines가 이 종목만 구독 — 중단 모듈 클릭으로 바뀌지 않음."""
@@ -513,12 +524,18 @@ class MiddleDataManager:
         if not bars and time.time() - self._ohlcv_fail.get(key, 0.0) >= _OHLCV_RETRY_SEC:
             try:
                 bars = self._ohlcv_svc.fetch(symbol, interval, _KLINES_LIMITS[interval])
-                sym_cache = self._ohlcv_cache.setdefault(symbol, {})
-                sym_cache[interval] = bars
             except Exception:
                 bars = []
             if bars:
                 self._ohlcv_fail.pop(key, None)
+                # 조회 중 상세 갱신·WS가 넣은 같거나 더 최신 봉은 유지, 실패(빈 결과)는 캐시에 쓰지 않음 (2026-12-05 D5)
+                with self._lock:
+                    sym_cache = self._ohlcv_cache.setdefault(symbol, {})
+                    cur = sym_cache.get(interval)
+                    if cur and cur[-1].close_time >= bars[-1].close_time:
+                        bars = cur
+                    else:
+                        sym_cache[interval] = bars
             else:
                 self._ohlcv_fail[key] = time.time()
         return [{"o": b.open, "h": b.high, "l": b.low,
@@ -588,9 +605,11 @@ class MiddleDataManager:
             if symbol != self._chart_sym:
                 return
             slot = self._chart_slot(tf)
-            known = [k for k in (max(slot["closed"], default=0), max(slot["hist"], default=0),
-                                 cached[-1].open_time if cached else 0) if k]
-            if known and bar.open_time - max(known) > _TF_MS[tf]:
+            # 조회 봉(차트 전용·캐시) 끝과 이 봉 사이에 WS 마감 봉으로도 없는 칸이 있으면 다시 받음 — 채움 조회 1회 실패 뒤에도
+            # 다음 마감 봉마다 재시도(_OHLCV_RETRY_SEC 간격). 기존: 가장 최신 봉과만 비교 → 실패 후 이어 온 WS 봉 때문에 빈칸 영구 (2026-12-05)
+            step = _TF_MS[tf]
+            base = max(max(slot["hist"], default=0), cached[-1].open_time if cached else 0)
+            if base and any(t not in slot["closed"] for t in range(base + step, bar.open_time, step)):
                 self._start_chart_hist(symbol, tf)
             slot["closed"][bar.open_time] = bar
             if len(slot["closed"]) > _CHART_CLOSED_KEEP:
@@ -626,7 +645,7 @@ class MiddleDataManager:
         if (live is not None and connected and live.open_time > max(merged, default=0)
                 and int(time.time() * 1000) <= live.close_time + _CHART_LIVE_GRACE_MS):
             merged[live.open_time] = live
-        return [{"t": b.open_time, "o": b.open, "h": b.high, "l": b.low, "c": b.close, "v": b.quote_volume}
+        return [{"t": b.open_time, "o": b.open, "h": b.high, "l": b.low, "c": b.close, "v": b.volume}   # v = 거래량 — 차트 VWAP 가중
                 for b in (merged[k] for k in sorted(merged))]
 
     def get_listing_days(self, symbol: str) -> int:
@@ -1139,6 +1158,10 @@ class MiddleDataManager:
         rows  = self._client.fetch_all_premium_index()
         hours = {d.get("symbol", ""): d.get("fundingIntervalHours")
                  for d in self._client.fetch_funding_info()} if rows else {}
+        if rows and not hours:
+            # fundingInfo 조회 실패(빈 응답) — 직전 간격 유지 (기존: 표시 간격 전부 8시간·정산 창 1시간 → 100종목 FR 매 주기 재조회, 2026-12-05 D7)
+            with self._lock:
+                hours = dict(self._fr_hours)
         win: dict[str, tuple[int, int]] = {}
         for d in rows:
             try:
@@ -1562,6 +1585,12 @@ class MiddleDataManager:
         extra = [t for t in self._newly_tickers(ranked[n:]) if t.symbol not in top_set]
         with self._lock:
             self._newly_syms = {t.symbol for t in extra}
+            # 화면 선택 종목(2열·3열이 보는 종목)이 대상 밖이면 추가 — 클릭 때 1회 조회 뒤 갱신이 없어 파생 값 '미수신'·지표 고정 (2026-12-05 C8).
+            # 엔진 종목은 넣지 않음 (상세 갱신·WS 경로만 — 엔진 입력 불변)
+            sel = self._tkr_map.get(self._last_detail_sym)
+            if (sel is not None and sel.symbol != self._engine_sym and sel.symbol not in top_set
+                    and sel.symbol not in self._newly_syms):
+                extra.append(sel)
         return top + extra
 
     def _fetch_onboard_map(self) -> None:
@@ -1604,16 +1633,21 @@ class MiddleDataManager:
                     cb = cached.get(tf)
                     if cb and (not bars.get(tf) or cb[-1].close_time > bars[tf][-1].close_time):
                         bars[tf] = cb
+                ob = self._onboard_map.get(symbol, 0)
+            # 봉이 있어야 할 TF(상장 후 2봉 이상 지남·상장일 미상)가 비었으면 조회 실패 — 지표 미준비로 둠 (2026-12-05 D6).
+            # 기존: ATR 0·EMA 0·K 50으로 _data_ready True → 엔진 G4·G_ema 생략(백테스트는 실제 값으로 판정)
+            now_ms = int(time.time() * 1000)
+            bars_ok = all(bars.get(tf) or (ob and now_ms - ob < 2 * _TF_MS[tf]) for tf in _DETAIL_TFS)
         except Exception as e:
             with self._lock:
                 self._last_refresh_error      = f"[detail:{symbol}] {e}"
                 self._last_refresh_error_time = time.time()
             logging.warning("middle detail %s: %s", symbol, e)
             return
-        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts)
+        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, bars_ok)
 
     def _compute_detail(self, symbol: str, bars: dict, fr, oi, ls, oi_1h: float = 0.0,
-                        deriv_ts: float = 0.0) -> None:
+                        deriv_ts: float = 0.0, bars_ok: bool = True) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
         oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · deriv_ts: 파생 데이터 조회 시각.
         롱숏·FR·OI 조회 실패(None)면 값은 기존대로 50%·0%·0%, 롱숏·FR 성공 시각은 0 → 채점 보류.
@@ -1676,6 +1710,8 @@ class MiddleDataManager:
 
             # 조회 실패한 엔진 G8 입력 — ProhibitionFilter가 이 값을 쓰는 금지 항목만 진입 보류 (2026-12-04)
             ind["_g8_missing"] = tuple(k for k, v in (("fr", fr), ("oi", oi)) if v is None)
+            if not bars_ok:
+                ind["_data_ready"] = False   # 봉 조회 실패 — 엔진 '실시간 지표 미준비' 진입 보류·화면 준비 중 (다음 갱신에서 재조회)
 
             # volume_ratio — 1m 최근 봉 / 20봉 평균
             b1m_d = bars.get("1m", [])

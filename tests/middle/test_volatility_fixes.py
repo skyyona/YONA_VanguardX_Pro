@@ -147,7 +147,7 @@ def test_v4_detail_path_atr_ready(dm, n, ready):
 def test_v4_col1_shows_insufficient_not_low_grade():
     import middle.widget.panel_col1 as pc1
     src = inspect.getsource(pc1)
-    assert 'if not _ind_v.get("_atr_ready"):' in src and "데이터 부족 (1h 봉 15개 미만·조회 실패)" in src
+    assert 'if not _ind_v.get("_atr_ready"):' in src and "데이터 부족·조회 실패" in src
 
 
 # ── V5 표시 숫자(소수 2자리)와 등급 경계 일치 ─────────────────────────
@@ -308,10 +308,10 @@ def test_col1_engine_band_column(dm, monkeypatch):
         _put(dm, "S4USDT", 0.0, _atr_ready=False)
         t = _col1_texts(dm, root)
         assert list(t) == ["S1USDT", "S2USDT", "S3USDT", "S4USDT"]
-        assert ("15.59%", ORANGE) in t["S1USDT"] and ("▲ 범위 초과 (>8.0%) — 엔진 진입 차단", ORANGE) in t["S1USDT"]
-        assert ("✓ 엔진 ATR 범위 (0.70~8.0%)", POSITIVE) in t["S2USDT"]
-        assert ("▼ 범위 미만 (<0.70%) — 엔진 진입 차단", DIM_TEXT) in t["S3USDT"]
-        assert ("데이터 부족 (1h 봉 15개 미만·조회 실패)", DIM_TEXT) in t["S4USDT"]
+        assert ("15.59%", ORANGE) in t["S1USDT"] and ("▲ >8.0% 진입 차단", ORANGE) in t["S1USDT"]
+        assert ("✓ 범위 안 0.70~8.0%", POSITIVE) in t["S2USDT"]
+        assert ("▼ <0.70% 진입 차단", DIM_TEXT) in t["S3USDT"]
+        assert ("데이터 부족·조회 실패", DIM_TEXT) in t["S4USDT"]
         assert not any("스캘핑 부적합" in x for v in t.values() for x, _ in v)
     finally:
         root.destroy()

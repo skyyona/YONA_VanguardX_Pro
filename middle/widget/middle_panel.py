@@ -209,8 +209,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._build_left(self._pane)
         self._build_right(self._pane)
 
-        # 초기 선택 — 정렬 결과에서 동적으로 인덱스 탐색
-        self.after(80,  self._initial_select)
         self.after(150, self._apply_ratio)
         # Blacklist 탭 Settling 자동 감지·거래 재개 자동 해제 — 5분 주기 (탭을 열지 않아도, 2026-11-22 사용자 결정 2·3번)
         self.after(self._SETTLING_REFRESH_MS, self._auto_settling_refresh)
@@ -529,17 +527,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         if event.widget is self:
             self.after(30, self._apply_ratio)
 
-    # ── 초기 심볼 선택 (정렬 후 실제 인덱스 동적 탐색) ─────────
-    def _initial_select(self) -> None:
-        target = "BTCUSDT"
-        for idx, (_, sym) in enumerate(self._row_frames):
-            if sym == target:
-                self._on_select(target, idx)
-                return
-        if self._row_frames:
-            first_sym = self._row_frames[0][1]
-            self._on_select(first_sym, 0)
-
     # ── 행 선택 (2열 분석 패널 갱신) ──────────────────────────
     def _on_select(self, symbol: str, sel_idx: int) -> None:
         # RANKING 상태가 아니면 즉시 차단
@@ -619,7 +606,15 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # (기존: 1열 재구성 전 옛 목록으로 그려 '전체 N위'·'대상 아님'이 다음 갱신까지 틀림, 2026-11-29 B2).
         # 현재 3열 탭 전체 — 기술·플레이어 탭의 🎯 Sort by 표시도 새 모드로 (기존 종합분석만)
         if self._app_state == "ANALYSIS":
-            self.after_idle(self._refresh_mid_visible)
+            self.after_idle(self._refresh_after_sort_change)
+
+    def _refresh_after_sort_change(self) -> None:
+        """Sort by 변경 뒤 화면이 한가할 때 — 그 사이 [Clear]·STOP으로 분석이 끝났으면 그리지 않음 (B-m7: 기존 RANKING에서
+        옛 종목 종합분석이 그려짐). 헤더 M4 준비 칸도 새 모드의 거시(G7.5) 기준으로 다시 그림 (B-m4: 기존 옛 모드 문구 유지)."""
+        if self._app_state != "ANALYSIS":
+            return
+        self._refresh_header()
+        self._refresh_mid_visible()
 
     # ── 1열 Time Fix 타이머 1초 틱 연동: 30초마다 3열 선택 심볼 보조 갱신 ──
     def _on_time_fix_tick(self) -> None:
@@ -672,6 +667,12 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # [Clear] 버튼 숨김
         if self._clear_btn:
             self._clear_btn.pack_forget()
+        # Assign·Blacklist 버튼 제거 — on_clear_analysis와 같음 (B7: 기존 STOP 후 남은 버튼 클릭 → 옛 종목 배정·헤더 '999위')
+        action_bar = getattr(self, '_action_bar', None)
+        if action_bar is not None:
+            for w in action_bar.winfo_children():
+                if hasattr(w, '_is_assign_btn'):
+                    w.destroy()
         # DataManager 중지
         global _data_mgr
         if _data_mgr is not None:
@@ -702,6 +703,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
             for w in action_bar.winfo_children():
                 if hasattr(w, '_is_assign_btn'):
                     w.destroy()
+        # 화면 선택 해제 — 옛 종목 추가 갱신·WS 구독 중단 (2026-12-05 C8)
+        if _data_mgr is not None:
+            _data_mgr.clear_selected()
         # 1열 재개 (이미 DataManager는 실행 중) — 재생성 전 Time Fix 자동 해제
         self._release_time_fix_for_rebuild()
         self._rebuild_ranking_rows()
@@ -732,6 +736,11 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                      text="← 1열에서 코인 심볼을 클릭하세요",
                      bg="#0D0D0D", fg=DIM_TEXT,
                      font=("Segoe UI", 10)).pack(expand=True)
+
+        # 분봉 버튼(옛 종목 방향 화살표) 제거 — 다음 종목 선택 때 다시 만듦 (2026-12-05 C8)
+        if getattr(self, "_tf_bar", None) is not None:
+            for w in self._tf_bar.winfo_children():
+                w.destroy()
 
         # 2열 탭 버튼 상태 초기화 (Coin Chart 기본 활성)
         try:
@@ -769,17 +778,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
     #   _on_klines_ready: STAGE3 완료 (60초마다) → 2열 차트 부드럽게 갱신
     # → 데이터 변화가 있을 때만 렌더링 (낭비 없음, 깜빡임 없음)
 
-    def _start_chart_timer(self) -> None:
-        """콜백 기반으로 전환 — 타이머 불필요."""
-        pass   # 타이머 제거됨
-
     def _stop_chart_timer(self) -> None:
         """콜백 기반으로 전환 — 취소할 타이머 없음."""
         self._chart_timer_id = None
-
-    def _start_analysis_timer(self) -> None:
-        """콜백 기반으로 전환 — 타이머 불필요."""
-        pass   # 타이머 제거됨
 
     def _stop_analysis_timer(self) -> None:
         """콜백 기반으로 전환 — 취소할 타이머 없음."""
@@ -813,11 +814,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._refresh_tf_buttons()
         # 2열(현재 탭)은 호출부 _on_data_ready._check_and_refresh 가 1번만 예약한다
         # (2026-11-23: 이 함수도 2열을 예약해 데이터 갱신마다 2번 다시 그리던 중복 삭제)
-
-    # ── _do_refresh() — 하위 호환 (30초 타이머 등 기존 호출부 유지) ──────────
-    def _do_refresh(self) -> None:
-        """전체 갱신 (타이머 주기 갱신용). 즉각+지연 구분 없이 전체 처리."""
-        self._do_refresh_detail()
 
     # ── 실데이터 갱신 완료 콜백 (DataManager 백그라운드 → 메인 스레드) ──
     def _post(self, fn, *args) -> None:
@@ -888,6 +884,8 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                     # 1열 랭킹 재빌드 (TF합의·ATR%·EMA 즉시 반영)
                     self._on_klines_ready_col1()
                 elif state == "ANALYSIS":
+                    # 헤더·3열·분봉 버튼 — 선택 종목이 STAGE2·3로만 갱신될 때(엔진 고정 중 다른 종목 보기) 옛 값이 남던 문제 (2026-12-05 C8)
+                    self._do_refresh_detail()
                     # 2열 현재 탭 갱신 (Coin Chart는 캔버스 재사용)
                     tab = getattr(self, "_cur_chart_tab", "chart")
                     if tab == "chart":

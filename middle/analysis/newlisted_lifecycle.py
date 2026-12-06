@@ -58,7 +58,18 @@ class NewlistedLifecycle:
         if days <= 0 or days > cls.MAX_DAYS:
             return None
 
-        # ① 펌프 진행 중: 거래량 급등 + OI 급증 + 상장 초기
+        # ④ 디스트리뷰션: 가격 하락 + OI 감소 — 펌프 판정(①)보다 먼저 (A7: 24h −45%·OI −20%에도
+        #    VSS만 높으면 '지연 펌프 대기'로 표시되던 문제)
+        if price_change_pct < -15 and oi_change_pct < -5:
+            return LifecycleResult(
+                stage="distribution",
+                label="📉 디스트리뷰션",
+                color=_NEGATIVE,
+                strategy="신규 롱 금지 — 거래량 감시",   # A7: 숏 권유 문구 제거 (엔진 Newly 모드는 롱 전용)
+                days=days,
+            )
+
+        # ① 펌프 진행 중: 거래량 급등 또는 OI 급증 + 상장 초기
         if days <= 14 and (vss >= 1.8 or oi_change_pct > 8):
             if price_change_pct > 15:
                 return LifecycleResult(
@@ -94,16 +105,6 @@ class NewlistedLifecycle:
                 label="⚠ 고점 형성 의심",
                 color=_ORANGE,
                 strategy="신규 롱 금지 — 반등 확인 후 접근",
-                days=days,
-            )
-
-        # ④ 디스트리뷰션: 가격 하락 + OI 감소
-        if price_change_pct < -15 and oi_change_pct < -5:
-            return LifecycleResult(
-                stage="distribution",
-                label="📉 디스트리뷰션",
-                color=_NEGATIVE,
-                strategy="반등 시 숏 기회 — 거래량 감시",
                 days=days,
             )
 

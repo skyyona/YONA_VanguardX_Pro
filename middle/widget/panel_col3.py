@@ -167,14 +167,12 @@ class _Col3Mixin:
         """bottom [Clear] 등 외부에서 shared_sym 변경 시 Assign 버튼 동기화"""
         if self._shared_sym is None:
             return
-        new_val = self._shared_sym.get()
-        if new_val == "":
-            if self._assigned_sym is not None:
-                self._assigned_sym = None
-                self._refresh_header()
-        else:
-            if self._assigned_sym != new_val:
-                self._assigned_sym = new_val
+        new_val = self._shared_sym.get() or None
+        if self._assigned_sym != new_val:
+            self._assigned_sym = new_val
+            # 헤더·Assign 버튼은 분석 중(종목 선택 상태)일 때만 — RANKING·IDLE에서 그리면 [Clear]·STOP 전 종목의 헤더·버튼이
+            # 되살아남 (B7). 배정 상태(_assigned_sym)는 항상 갱신
+            if getattr(self, "_app_state", "IDLE") == "ANALYSIS":
                 self._refresh_header()
 
     # ─── 3열 기술 분석 탭 — 지표 (줄 재사용 렌더러, 2026-11-30) ──────────
@@ -199,7 +197,7 @@ class _Col3Mixin:
         bpr = round(ind.get("bpr", 0.5), 2)
         vss = round(ind.get("vss", 1.0), 2)
         atr = ind.get("atr", 0.0)
-        atr_ok = ok1h and ind.get("_atr_ready", True) and atr > 0
+        atr_ok = self._atr_ok(ind)
         if ok1h:
             specs.append(("bar", "RSI 1h", rsi / 100.0, RSI.color(rsi), f"{rsi:.1f} {RSI.label(rsi)}", RSI.color(rsi)))
             specs.append(("bar", "BPR 1h", bpr, BPR.color(bpr), f"{bpr:.2f} {BPR.label(bpr)}", BPR.color(bpr)))
@@ -223,6 +221,11 @@ class _Col3Mixin:
                                padx=6, pady=(2, 0)))
         specs.append(("label", "패턴 = 마지막 마감 5분봉 · VWAP = 5분봉 최근 79개(약 6.6시간)", DIM_TEXT, ("Consolas", 7), 8, (0, 4)))
         self._render_rows(self._ind_f, specs, "_ind_pool")
+
+    def _atr_ok(self, ind: dict) -> bool:
+        """ATR%가 실제 값인지 — 1h 봉 15개 이상·ATR 계산됨 (기술 분석 탭 ATR 줄·종합분석 권장 레버리지·예상폭·4TF 기본 조건 공용)."""
+        return (ind.get("_bars_1h", self._BARS_OK) >= 15 and ind.get("_atr_ready", True)
+                and ind.get("atr", 0.0) > 0)
 
     def _listing_specs(self, sym: str, ind: dict) -> list:
         """신규 상장 분석 신뢰도 안내 — 상장 36일 미만만 (1일봉 StochRSI 최소 36봉).
@@ -268,8 +271,8 @@ class _Col3Mixin:
         1열과 같이 데이터 준비 여부를 먼저 확인 (기존: 미준비·대상 아님에도 점수 표시)."""
         mode, font = self._sort_mode, ("Segoe UI", 7, "bold")
         if mode in ("Sharp rise", "Sharp decline"):
-            if not bars_ready(sym):
-                return [("label", f"🎯 {mode} VSS 점수 — 갱신 대상 밖·데이터 준비 중", DIM_TEXT, font, 10, (0, 1))]
+            if not ind_ready(sym):     # 1열 스코어러·종합분석·Player 가산점과 같은 채점 준비 기준 (B-m8, 기존 bars_ready)
+                return [("label", f"🎯 {mode} VSS 점수 — 채점 보류 (갱신 대상 밖·롱숏·펀딩비 미수신)", DIM_TEXT, font, 10, (0, 1))]
             raw = ind.get("vss", 1.0)
             s = 2 if raw > 1.5 else 1 if raw > 1.2 else 0      # sharp_rise·decline_scorer와 같은 기준
             return [("label", f"🎯 {mode} VSS 점수 +{s}/2 (1.2 초과 +1 · 1.5 초과 +2)",
@@ -977,7 +980,13 @@ class _Col3Mixin:
         long_r   = self._calc_energy(ind)
         gates    = engine_gates(sym, self._sort_mode, ind)
         l_s, l_c, s_s, s_c = self._engine_status(phase, long_r, gates)
-        long_ret, short_ret = self._calc_both_returns(ind)
+        atr_ok = self._atr_ok(ind)
+        rdy    = deriv_ready(sym)
+        if atr_ok and rdy["fr"] and rdy["ls"]:
+            long_ret, short_ret = self._calc_both_returns(ind)
+        else:
+            # ATR(1h 15봉 미만)·롱숏·펀딩비 미수신 — 기본값으로 만든 예상폭을 표시하지 않음 (기술·파생 탭과 같은 기준, B11)
+            long_ret = short_ret = "예상폭 보류"
         # 예상폭 색상: 엔진 판단에 연동 (✅ → 방향색 · ⚠ → 노랑/주황 · 그 외 회색)
         long_ret_col  = POSITIVE if "✅" in l_s else (YELLOW if "⚠" in l_s else DIM_TEXT)
         short_ret_col = NEGATIVE if "✅" in s_s else (ORANGE if "⚠" in s_s else DIM_TEXT)
@@ -993,6 +1002,13 @@ class _Col3Mixin:
             lev = gates["leverage"]
             eng_txt = f"  · 엔진 설정 {lev}배"
             eng_col = ORANGE if lev > rec else DIM_TEXT     # 엔진이 권장보다 높은 레버리지를 씀 (F4)
+        if atr_ok:
+            lev_spec = ("lev", f"권장 레버리지 {rec}배 이하 (ATR {atr:.1f}%)", eng_txt, eng_col, rec)
+        else:
+            # ATR 계산 불가 — 'ATR 0.0%'·기본 10배를 권장처럼 표시하지 않음 (B11)
+            lev_spec = self._row(self._seg(f"권장 레버리지 보류 — ATR 데이터 부족 (1h {ind.get('_bars_1h', self._BARS_OK)}봉)",
+                                           DIM_TEXT, ("Segoe UI", 8, "bold"), anchor="w"),
+                                 self._seg(eng_txt, DIM_TEXT, ("Segoe UI", 8), anchor="w"), pady=(2, 3))
         return [
             ("label", hdr, DIM_TEXT, ("Consolas", 7), 10, (0, 1)),
             self._row(self._seg("▲ 롱", POSITIVE, ("Segoe UI", 9, "bold"), width=5, anchor="w"),
@@ -1001,7 +1017,7 @@ class _Col3Mixin:
             self._row(self._seg("▼ 숏", NEGATIVE, ("Segoe UI", 9, "bold"), width=5, anchor="w"),
                       self._seg(s_s, s_c, ("Segoe UI", 9, "bold"), padx=(2, 6)),
                       self._seg(short_ret, short_ret_col, ("Consolas", 8), "right"), pady=(1, 1)),
-            ("lev", f"권장 레버리지 {rec}배 이하 (ATR {atr:.1f}%)", eng_txt, eng_col, rec),
+            lev_spec,
             ("sep", "#2A2A2A", 10, (1, 2)),
         ]
 
@@ -1080,6 +1096,15 @@ class _Col3Mixin:
     def _detail_rows(self, lines: list) -> list:
         return [self._row(self._seg(t, DIM_TEXT, ("Consolas", 8), anchor="w")) for t in lines]
 
+    def _shown_rank(self, sym: str) -> int | None:
+        """1열에 표시된 순위 우선 (분석 중 1열은 멈춰 있음 — 1열 # 칸과 같은 숫자), 1열에 없으면 실시간 순위.
+        24h Ticker·Sharp rise/decline·Volatility·4TF 공용 (B-m2 — 기존 24h·Newly만 1열 순위, 나머지는 실시간 재계산)."""
+        _rank = next((i + 1 for i, (_, s) in enumerate(getattr(self, "_row_frames", [])) if s == sym), None)
+        if _rank is None:
+            _sorted = self._get_sorted_ranking()
+            _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+        return _rank
+
     def _mode_context_specs(self, sym: str, ind: dict) -> list:  # noqa: C901
         mode = self._sort_mode
         out: list = []
@@ -1087,11 +1112,7 @@ class _Col3Mixin:
             _row = get_row(sym)   # 24h 목록은 거래량 상위 200 밖 종목 포함
             if _row is None:
                 return []
-            # 1열에 표시된 순위 우선 (분석 중 1열은 멈춰 있음 — 1열 # 칸과 같은 숫자), 1열에 없으면 실시간 순위
-            _rank = next((i + 1 for i, (_, s) in enumerate(getattr(self, "_row_frames", [])) if s == sym), None)
-            if _rank is None:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+            _rank = self._shown_rank(sym)
             segs = [self._seg("🎯 24h 변동률 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
                     self._seg(_row[4], _row[5], ("Consolas", 8, "bold"), anchor="w")]
             if _rank is not None:
@@ -1108,10 +1129,11 @@ class _Col3Mixin:
                         else f"롱쏠림 {res['lr']:.0f}% < 50%" if res["lr"] < 50.0 else f"FR {res['fr']:+.3f}% 음수")
                 out.append(self._ctx_head(f"⚠ {mode} 자격 미달 ({_why}) — 참고용 분석", ORANGE))
             else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                _rank = self._shown_rank(sym)
                 # 자격은 있으나 목록에 없음(4점 미만·20/30위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시 (2026-11-16)
+                # 채점 풀(거래량 상위 200) 밖이면 그 사유 (B-m3)
                 _rank_txt = (f"전체 {_rank}위" if _rank is not None
+                             else "목록 밖 (거래량 상위 200 밖)" if not any(d[0] == sym for d in _live_ranking())
                              else f"목록 밖 (4점 미만·{20 if rise else 30}위 밖)")
                 out.append(self._row(self._seg(f"🎯 {mode} 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
                                      self._seg(f"{_rank_txt} · 총 {res['total']}/{res['max']}점", DARK_TEXT,
@@ -1137,8 +1159,7 @@ class _Col3Mixin:
             elif not ind.get("_atr_ready"):
                 out.append(self._ctx_head("⚠ Volatility ATR 데이터 부족 (1h 봉 15개 미만·조회 실패)", ORANGE))
             else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                _rank = self._shown_rank(sym)
                 _atr = ind.get("atr", 2.0)
                 # 목록 밖(100위 밖·블랙리스트) → 순위 대신 목록 밖 표시 (V6)
                 _rank_txt = f"  (전체 {_rank}위)" if _rank is not None else "  (목록 밖 — 100위 밖)"
@@ -1163,11 +1184,12 @@ class _Col3Mixin:
                 # T8: 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음
                 out.append(self._ctx_head("⚠ 4TF Optimization 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
             else:
-                _sorted = self._get_sorted_ranking()
-                _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
+                _rank = self._shown_rank(sym)
                 sc = res["scores"]
-                # T8: 목록 밖(4점 미만·일일 중립·50위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시
-                _rank_txt = f"전체 {_rank}위" if _rank is not None else "목록 밖 (4점 미만·일일 중립·50위 밖)"
+                # T8: 목록 밖(4점 미만·일일 중립·50위 밖·블랙리스트) → 'None위' 대신 목록 밖 표시 · 채점 풀 밖이면 그 사유 (B-m3)
+                _rank_txt = (f"전체 {_rank}위" if _rank is not None
+                             else "목록 밖 (거래량 상위 200 밖)" if not any(d[0] == sym for d in _live_ranking())
+                             else "목록 밖 (4점 미만·일일 중립·50위 밖)")
                 out.append(self._row(self._seg("🎯 4TF Optimization 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
                                      self._seg(f"{_rank_txt} · 총 {res['total']}/{res['max']}점", DARK_TEXT,
                                                ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
@@ -1189,7 +1211,11 @@ class _Col3Mixin:
                 _kg = _ctx.engine_k_gate("4TF Optimization")
                 if _band4 is not None and _kg is not None:
                     _atr4 = res["atr"]
-                    _atr_ok = _band4[0] <= _atr4 <= _band4[1]
+                    _atr_rdy = self._atr_ok(ind)
+                    # ATR 계산 불가 → 엔진 G4 건너뜀 (m4_entry: atr_pct > 0일 때만 판정 — 기술 분석 탭과 같은 표시, B11)
+                    _atr_ok = (not _atr_rdy) or _band4[0] <= _atr4 <= _band4[1]
+                    _atr_txt = (f"ATR {_atr4:.2f}% ({_band4[0]:.2f}~{_band4[1]:.1f}) {'✅' if _atr_ok else '❌'}"
+                                if _atr_rdy else "ATR 데이터 부족 (G4 건너뜀)")
                     _k5 = ind.get("tf5", {}).get("k", 50.0)
                     if res["base_dir"] == "▲":
                         _k_ok, _k_rule = _k5 <= _kg[0], f"롱 ≤{_kg[0]:.0f}"
@@ -1198,8 +1224,7 @@ class _Col3Mixin:
                     else:
                         _k_ok, _k_rule = False, "방향 중립"
                     out.append(("label",
-                                f"엔진 4TF 기본 조건: ATR {_atr4:.2f}% ({_band4[0]:.2f}~{_band4[1]:.1f}) "
-                                f"{'✅' if _atr_ok else '❌'} · 5분 K {_k5:.0f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
+                                f"엔진 4TF 기본 조건: {_atr_txt} · 5분 K {_k5:.0f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
                                 f" — 다른 진입 조건 별도",
                                 # 오른쪽 여백 0 — 최악(ATR 12.34%·방향 중립) 545px가 폭 543px에서 잘리던 문제 (2026-11-29)
                                 POSITIVE if (_atr_ok and _k_ok) else ORANGE, ("Consolas", 8), (10, 0), (0, 1)))
@@ -1237,23 +1262,32 @@ class _Col3Mixin:
     # ── 기술·파생 요약 ────────────────────────────────────────
     def _summary_specs(self, sym: str, ind: dict) -> list:
         lines = []
-        # 기술 요약 — TechnicalVerdictPanel 위임
-        tv = TechnicalVerdictPanel.analyze(
-            rsi_1h    = ind.get("rsi", 50.0),
-            bpr       = ind.get("bpr", 0.5),
-            ema_align = ind.get("align", ""),
-        )
-        lines.append((tv.prefix, tv.summary, tv.suffix, tv.color))
+        n1h = ind.get("_bars_1h", self._BARS_OK)
+        if n1h < 20:
+            # 1h 봉 부족(신규 상장) — RSI 50·EMA 혼조 등 기본값을 측정값처럼 표시하지 않음 (기술 분석 탭과 같은 기준, B11)
+            lines.append(("기술 ", f"데이터 부족 (1h {n1h}봉)", "→ 판단 보류 (EMA 20봉 필요)", DIM_TEXT))
+        else:
+            # 기술 요약 — TechnicalVerdictPanel 위임
+            tv = TechnicalVerdictPanel.analyze(
+                rsi_1h    = ind.get("rsi", 50.0),
+                bpr       = ind.get("bpr", 0.5),
+                ema_align = ind.get("align", ""),
+            )
+            lines.append((tv.prefix, tv.summary, tv.suffix, tv.color))
         # 파생 요약/주의/위험 — DerivativeVerdictPanel 위임
         # Player 태그 — 에너지 패널·1열과 같은 결과 (data_manager.get_player 단일 정의, 표시용 상위 4개)
+        # 미수신 항목은 None — 기본값(OI 0%·롱숏 50%·FR 0%)으로 만든 '세력 감지 없음' 등을 표시하지 않음
+        # (파생 분석 탭 deriv_ready와 같은 기준 · Player는 롱숏·펀딩비 모두 수신 = Player 탭 ind_ready와 같은 조건, B11)
+        rdy  = deriv_ready(sym)
         _det = get_player(sym)
-        player_tags = [(t.tag_text, t.tag_color, t.strength_pct) for t in _det.tags] if _det else []
+        player_tags = (([(t.tag_text, t.tag_color, t.strength_pct) for t in _det.tags] if _det else [])
+                       if rdy["fr"] and rdy["ls"] else None)
         lev, lev_src = self._cost_leverage(sym, ind)
         dvr = DerivativeVerdictPanel.analyze(
-            oi_change_pct = ind.get("oi_change", 0.0),
+            oi_change_pct = ind.get("oi_change", 0.0) if rdy["oi"] else None,
             player_tags   = player_tags,
-            fr_pct        = ind.get("funding_rate", 0.0),
-            long_pct      = ind.get("long_ratio", 50.0),
+            fr_pct        = ind.get("funding_rate", 0.0) if rdy["fr"] else None,
+            long_pct      = ind.get("long_ratio", 50.0) if rdy["ls"] else None,
             leverage      = lev,
             leverage_src  = lev_src,
             interval_h    = funding_interval_hours(sym),
@@ -1274,8 +1308,10 @@ class _Col3Mixin:
             return gates["leverage"], "엔진"
         return self._rec_leverage(ind), "권장"
 
-    # ── Newly Listed 생애주기 (상장 일수가 있는 종목 — 모든 Sort by) ──
+    # ── Newly Listed 생애주기 (상장 일수가 있는 종목 — Sort by가 Newly Listed일 때만) ──
     def _newly_specs(self, sym: str, ind: dict) -> list:
+        if self._sort_mode != "Newly Listed":
+            return []   # 다른 Sort by에서는 표시하지 않음 — 엔진 판단·선정 근거 줄이 영역 밖으로 밀려 잘리던 문제 (2026-12-05 사용자 결정)
         _nl_days = get_listing_days(sym)   # 1열 행·Newly Listed와 같은 정의 (거래량 상위 200 밖 포함)
         _lc_res = None
         if _nl_days > 0 and fr_ready(sym):     # N7·N-1: 갱신 대상 밖 기본값·옛 OI로 생애주기 판정하지 않음 (Newly 채점과 같은 기준)
@@ -1368,6 +1404,20 @@ class _Col3Mixin:
                         specs.append(("label", f"⛔ 엔진 {side} 금지 · {why} · {gates['mode']}", NEGATIVE,
                                       ("Segoe UI", 8, "bold"), 10, (4, 2)))
 
+        # ── 에너지 균형 (단일 분할 바) — 롱·숏 %는 반올림 (EnergyBalance 단일 정의, H2) ──
+        # Player 상세 위 (B-m6: Sharp 가산점·G8 줄·태그 4개가 겹치면 맨 아래였던 에너지 막대가 영역 밖으로 잘림)
+        eb = EnergyBalance.from_ind(ind)
+        diff = eb.long_pct - eb.short_pct
+        if diff > 0:
+            dom_txt, dom_col = f"▲ +{diff}%p", POSITIVE
+        elif diff < 0:
+            dom_txt, dom_col = f"▼ +{-diff}%p", NEGATIVE
+        else:
+            dom_txt, dom_col = "─ 0%p", DIM_TEXT          # 50/50 중립 (기존 '▼ +0%p' 빨강, H3)
+        specs.append(("label", "⚡ 에너지 균형", ACCENT_BLUE, ("Segoe UI", 9, "bold"), 10, (4, 2)))
+        specs.append(("split", eb.long_pct, eb.short_pct, eb.long_ratio, dom_txt, dom_col))
+        specs.append(("sep", "#2A2A2A", 8, (0, 0)))
+
         # ── Player Detection 상세 ─────────────────────────────
         if not _ready:
             # 롱숏·FR 조회 실패·미수신 — 기본값(50%·0%)으로 만든 '플레이어 없음'을 표시하지 않음 (H1)
@@ -1393,18 +1443,6 @@ class _Col3Mixin:
                     specs.append(("sep", "#333333", 8, (6, 2)))
                     specs.append(("msg", cmb_msg, cmb_col))
 
-        # ── 에너지 균형 (단일 분할 바) — 롱·숏 %는 반올림 (EnergyBalance 단일 정의, H2) ──
-        eb = EnergyBalance.from_ind(ind)
-        diff = eb.long_pct - eb.short_pct
-        if diff > 0:
-            dom_txt, dom_col = f"▲ +{diff}%p", POSITIVE
-        elif diff < 0:
-            dom_txt, dom_col = f"▼ +{-diff}%p", NEGATIVE
-        else:
-            dom_txt, dom_col = "─ 0%p", DIM_TEXT          # 50/50 중립 (기존 '▼ +0%p' 빨강, H3)
-        specs.append(("sep", "#2A2A2A", 8, (6, 0)))
-        specs.append(("label", "⚡ 에너지 균형", ACCENT_BLUE, ("Segoe UI", 9, "bold"), 10, (4, 2)))
-        specs.append(("split", eb.long_pct, eb.short_pct, eb.long_ratio, dom_txt, dom_col))
         self._render_rows(self._energy_f, specs, "_energy_pool")
 
     # ─── Player Detection 방향 표시 ──────────────────────────
