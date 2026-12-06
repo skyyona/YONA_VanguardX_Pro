@@ -64,12 +64,11 @@ class SharpRiseScorer:
 
     @classmethod
     def get_sorted(cls, data: list, limit: int = 20) -> list:
-        """FR<-0.01 or SR≥50% 자격 + 점수≥4 필터 → 상위 N개."""
+        """FR<-0.01 or SR≥50% 자격 + 점수≥4 필터 → 상위 N개 (없으면 빈 목록)."""
         player_map = get_player_map()
         scored = [(r, cls.calc_score(r[0], player_map)) for r in data]
         scored.sort(key=lambda x: (999, -x[1]["vss"]) if not x[1]["qualified"]
                     else (-x[1]["total"], -x[1]["vss"]))
         result = [r for r, res in scored if res["qualified"] and res["total"] >= 4]
-        if not result:
-            result = [r for r, res in scored if res["qualified"]]
+        # 4점 이상이 없으면 빈 목록 — 기준 미달 종목을 선정처럼 보여주던 대체 목록 삭제 (2026-12-06, 4TF T2와 같음)
         return result[:limit]

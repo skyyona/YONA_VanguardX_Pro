@@ -144,7 +144,6 @@ def test_d_lr_fr_condition_tags_no_bonus(dm, kw, tags):
 
 
 @pytest.mark.parametrize("kw, tag", [
-    (dict(long_ratio=81.0, funding_rate=0.0, atr=3.5), "청산 헌터"),
     (dict(vss=3.0, bpr=0.2), "고래 매도"),
     (dict(oi_change=-6.0, price_change_pct=6.0), "세력 분산"),
 ])
@@ -156,9 +155,18 @@ def test_d_independent_tags_keep_bonus(dm, kw, tag):
         assert r["scores"]["player"] == 2 and r["has_decline_tag"] is True
 
 
+def test_d_hunter_tag_no_bonus(dm):
+    # 청산 헌터 — 엔진 G8 금지 항목(common_hunter)이라 가점 없음 (2026-12-06, 수정 전 +2)
+    _put(dm, "S1USDT", long_ratio=81.0, funding_rate=0.0, atr=3.5)
+    assert "청산 헌터" in dm.get_player("S1USDT").keys
+    for pm in (None, ctx.get_player_map()):
+        r = SharpDeclineScorer.calc_score("S1USDT", pm)
+        assert r["scores"]["player"] == 0 and r["has_decline_tag"] is False
+
+
 def test_d_player_keys():
     from middle.analysis.tag_detector import TagDetector
-    assert SharpDeclineScorer.PLAYER_KEYS == {"청산 헌터", "세력 분산", "고래 매도"}
+    assert SharpDeclineScorer.PLAYER_KEYS == {"세력 분산", "고래 매도"}
     assert TagDetector.DECLINE_KEYS == {"FR+ 과열", "FOMO 극단", "롱 스퀴즈", "청산 헌터", "세력 분산", "고래 매도"}
 
 

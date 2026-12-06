@@ -116,7 +116,7 @@ class _Col3Mixin:
         tk.Label(left, text=symbol, bg=DARK_PANEL, fg=DARK_TEXT,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
 
-        if 0 < days <= 30:   # 1열 신규 배지와 같은 조건 (상장 30일 이하)
+        if 0 < days <= 30 or (days == 0 and listing_age_hours(symbol) is not None):   # 1열 신규 배지와 같은 조건 (상장 30일 이하 — 24시간 미만은 상장일을 알 때만, 2026-12-06)
             tk.Label(left, text=f" 신규{days}일",
                      bg=NEW_BG, fg=NEW_FG,
                      font=("Segoe UI", 7, "bold"), padx=3).pack(side="left", padx=(6, 0))
@@ -1371,7 +1371,7 @@ class _Col3Mixin:
         # ── Sort by="Sharp rise"/"Sharp decline" 모드: Player 가산점(+2점) — 1열 스코어러 채점 결과 그대로 (H4) ──
         _is_rise_mode    = self._sort_mode == "Sharp rise"
         _is_decline_mode = self._sort_mode == "Sharp decline"
-        #   가산 태그 = 각 스코어러 PLAYER_KEYS (rise: 'FR-' 제외 · decline: 롱비율·FR 조건 태그 3개 제외 — 점수와 같은 집합)
+        #   가산 태그 = 각 스코어러 PLAYER_KEYS (rise: 'FR-' 제외 · decline: 롱비율·FR 조건 태그 3개·청산 헌터 제외 — 점수와 같은 집합)
         _bonus_keys = SharpRiseScorer.PLAYER_KEYS if _is_rise_mode else SharpDeclineScorer.PLAYER_KEYS
         if _is_rise_mode or _is_decline_mode:
             res = (SharpRiseScorer if _is_rise_mode else SharpDeclineScorer).calc_score(sym)

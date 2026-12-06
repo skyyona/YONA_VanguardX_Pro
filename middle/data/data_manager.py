@@ -499,7 +499,7 @@ class MiddleDataManager:
             return self._ranking_rows
         # 캐시 없으면 ticker 기반 즉시 생성
         use_macro = self._m4_use_macro()
-        return [self._make_row(t, use_macro) for t in self._tickers[:200]]
+        return [self._make_row(t, use_macro) for t in self._sorted_tickers[:200]]   # 거래량 순 (2026-12-06 — 기존 API 응답 순서)
 
     def set_sort_mode(self, mode: str) -> None:
         """1열 Sort by 변경 — M4 준비 G7.5 적용 기준(같은 이름 엔진 모드의 use_macro) 교체 후 랭킹 풀 즉시 재생성.
@@ -1215,6 +1215,8 @@ class MiddleDataManager:
             if rate_gate.remaining() > 0:   # 차단 중 — 남은 종목 조회 생략 (기존 값 유지)
                 return
             sym      = ticker.symbol
+            if sym == self._engine_sym:
+                return   # 엔진 종목 롱숏·FR·OI는 매분 상세 갱신(엔진 request_detail)만 기록 — 청산·Player 키와 같은 회차 (2026-12-06)
             existing = self._ind_cache.get(sym, {})
             try:
                 ls = self._ls_svc.fetch(sym)
@@ -1233,6 +1235,8 @@ class MiddleDataManager:
                 ind["oi_change_1h"] = oi_1h   # Sharp rise OI 항목 (1시간, 부호 유지)
                 ind["_stage2_ready"] = True   # 청산 근접도 계산 조건 (_apply_liq)
                 with self._lock:
+                    if sym == self._engine_sym:
+                        return   # 조회 중 엔진 고정 — 엔진 입력은 상세 갱신 값만 (2026-12-06, 기존: 롱숏·FR만 덮어씀)
                     # 네트워크 대기 중 다른 단계가 갱신한 필드를 되돌리지 않도록
                     # 현재 캐시를 기준으로 이 단계 담당 필드만 덮어쓴다.
                     cur = self._ind_cache.get(sym)
@@ -1240,13 +1244,11 @@ class MiddleDataManager:
                         merged = dict(cur)
                         merged.update({k: ind[k] for k in _STAGE2_FIELDS if k in ind})
                         ind = merged
-                    if sym != self._engine_sym:   # 엔진 종목 청산 값은 상세 경로 값 유지 (엔진 입력 불변)
-                        _apply_liq(ind)
-                        # 선택 종목의 WS 봉 마감 재계산(_on_kline_closed → _compute_detail)이 클릭 때 받은 롱숏·FR로
-                        # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 둘 다 받았으면 재계산 입력도 최신으로.
-                        # 엔진 종목은 매분 상세 갱신(refresh_detail_now)이 맡으므로 엔진 입력은 바꾸지 않음
-                        if ls and fr and sym in self._deriv_cache:
-                            self._deriv_cache[sym] = (fr, oi if self._oi_ok(sym) else None, ls, oi_1h, now_s)
+                    _apply_liq(ind)
+                    # 선택 종목의 WS 봉 마감 재계산(_on_kline_closed → _compute_detail)이 클릭 때 받은 롱숏·FR로
+                    # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 둘 다 받았으면 재계산 입력도 최신으로.
+                    if ls and fr and sym in self._deriv_cache:
+                        self._deriv_cache[sym] = (fr, oi if self._oi_ok(sym) else None, ls, oi_1h, now_s)
                     self._ind_cache[sym] = ind
             except Exception:
                 pass
@@ -1591,6 +1593,12 @@ class MiddleDataManager:
             if (sel is not None and sel.symbol != self._engine_sym and sel.symbol not in top_set
                     and sel.symbol not in self._newly_syms):
                 extra.append(sel)
+            # 갱신 대상 밖으로 빠진 종목의 봉 지표는 옛 값 — 준비 해제 → 다시 들어오면 다음 STAGE3 계산까지 채점·표시 보류
+            # (2026-12-06 — 기존: 순위 복귀 즉시 몇 시간 전 ATR·StochRSI로 채점). 엔진 종목은 제외 (엔진 입력 불변)
+            keep = top_set | {t.symbol for t in extra} | {self._engine_sym}
+            for s, ind in list(self._ind_cache.items()):
+                if s not in keep and ind.get("_data_ready"):
+                    self._ind_cache[s] = dict(ind, _data_ready=False)
         return top + extra
 
     def _fetch_onboard_map(self) -> None:
@@ -1909,6 +1917,8 @@ class MiddleDataManager:
         # 갱신 대상 밖 종목의 남은 캐시(옛 값)는 쓰지 않음 → '데이터 없음'·추세 단계는 24h 변동률 구간 (_ind_fresh)
         fresh = self._ind_fresh(sym)
         ind = self._ind_cache.get(sym) if fresh else None
+        if ind is not None and not ind.get("_data_ready", True):
+            ind = None   # 봉 지표 미준비(순위 복귀 직후 옛 봉·조회 실패) — '로딩중'·24h 변동률 단계 (2026-12-06)
         b15 = self._ohlcv_cache.get(sym, {}).get("15m", []) if fresh else []
         rsi15: float | None = None
         if ind and len(b15) >= _G2_RSI_BARS:
@@ -1943,8 +1953,8 @@ class MiddleDataManager:
             else:                       # RSI 정확히 50 — 엔진 G2 롱·숏 모두 통과
                 align_txt = "↔ 중립"
                 align_col = _DIM
-        elif self._vol_rank.get(sym, 999) <= _STAGE2_TOPN:
-            align_txt = "─ 로딩중"      # 갱신 대상(거래량 상위 100) — 다음 STAGE3 완료 시 표시
+        elif fresh:
+            align_txt = "─ 로딩중"      # 갱신 대상(거래량 상위 100·엔진·선택·신규 상장 — _ind_fresh, 2026-12-06) — 다음 STAGE3 완료 시 표시
             align_col = _DIM
         else:
             align_txt = "─ 데이터 없음"  # 갱신 대상 밖 — 15m 봉·지표를 계산하지 않음

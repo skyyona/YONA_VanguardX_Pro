@@ -38,6 +38,7 @@ def _timer_panel(root, monkeypatch):
     p._time_fixed, p._time_fix_prices, p._row_frames = False, {}, []
     p._timefix_btn = p._timer_lbl = None
     p._timer_running, p._elapsed_sec, p._tick_after_id = False, 0, None
+    p._app_state = "RANKING"   # START 후 (IDLE에서는 Time Fix 켜지 않음, 2026-12-06)
     p._rebuild_ranking_rows = lambda: None
     p._update_cum_labels = lambda: None
     p._on_time_fix_tick = lambda: None

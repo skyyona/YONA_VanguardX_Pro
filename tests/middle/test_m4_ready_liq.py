@@ -199,5 +199,5 @@ def test_engine_symbol_liq_untouched_by_stage2(monkeypatch):
                                 "long_ratio": 50.0, "liq_long_pct": -4.2, "liq_short_pct": 4.2}
     dm._refresh_topn_scores(1)
     ind = dm._ind_cache["ENGUSDT"]
-    assert ind["long_ratio"] == 70.0                                    # STAGE2 필드는 갱신
+    assert ind["long_ratio"] == 50.0                                    # STAGE2 필드도 갱신 안 함 — 상세 갱신 값만 (2026-12-06)
     assert (ind["liq_long_pct"], ind["liq_short_pct"]) == (-4.2, 4.2)   # 엔진 입력 청산 값 불변

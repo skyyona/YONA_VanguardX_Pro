@@ -16,7 +16,7 @@ from middle.widget.constants import *
 from middle.widget.constants import _COLS
 
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
-from middle.widget.shared_context import get_ind, _live_ranking, get_player_map
+from middle.widget.shared_context import get_ind, _live_ranking, get_player_map, listing_age_hours
 import middle.widget.shared_context as _ctx
 
 # ── Sort by 7개 모드 스코어러 (ranking/ 폴더 — 모드별 단일 파일 분리) ──
@@ -256,6 +256,9 @@ class _Col1Mixin:
 
     def _select_sort(self, mode: str, popup: tk.Toplevel) -> None:
         popup.destroy()
+        # 현재 모드 재선택 — Time Fix 해제·재생성 없음 (Pending Listing 재선택은 재조회 경로라 유지, 2026-12-06)
+        if mode == self._sort_mode and mode != "Pending Listing":
+            return
         # [W3] Sort by 모드는 중단 모듈 내부 표시 상태다.
         #      하단 거래 엔진으로 전파하지 않는다.
         self._sort_mode = mode
@@ -553,8 +556,8 @@ class _Col1Mixin:
                              self._open_binance(s),
                          ] and "break")   # 이벤트 전파 차단 → row.bind 중복 방지
 
-            # 신규 30일 이내만 표시
-            if 0 < days <= 30:
+            # 신규 30일 이내만 표시 — 상장 24시간 미만(0일)은 상장일을 알 때만 (0 = 미상과 구분, 2026-12-06)
+            if 0 < days <= 30 or (days == 0 and listing_age_hours(symbol) is not None):
                 new_lbl = tk.Label(sf, text=f" 신규{days}일 ",
                                    bg=NEW_BG, fg=NEW_FG,
                                    font=("Segoe UI", 7, "bold"))
@@ -779,9 +782,16 @@ class _Col1Mixin:
 
     # ─── Time Fix 토글 ────────────────────────────────────────
     def _toggle_time_fix(self) -> None:
+        # START 전(IDLE)에는 켜지 않음 — 빈 화면에서 타이머만 돌던 문제 (STOP 시 자동 해제되므로 IDLE에서 켜진 상태 없음, 2026-12-06)
+        if not self._time_fixed and getattr(self, "_app_state", "IDLE") == "IDLE":
+            return
         self._time_fixed = not self._time_fixed
         # _ctx 경유 접근 (global 불필요)
         if self._time_fixed:
+            # 해제 직후(50ms 안) 다시 켬 — 예약된 재정렬 취소 (고정 상태에서 순위가 바뀌고 새 종목이 기준가 없이 남던 문제, 2026-12-06)
+            if getattr(self, "_tf_rebuild_after_id", None) is not None:
+                self.after_cancel(self._tf_rebuild_after_id)
+                self._tf_rebuild_after_id = None
             # ── 화면에 표시된 심볼만 현재가 스냅샷 ──────────────
             # _row_frames = 현재 Sort by 필터 후 랭킹에 표시된 N개 심볼
             self._time_fix_prices.clear()
@@ -805,7 +815,7 @@ class _Col1Mixin:
         else:
             self._clear_time_fix()
             # Time Fix 해제 시 최신 순위로 즉시 재정렬 (Time Fix 중엔 순위 고정)
-            self.after(50, self._rebuild_ranking_rows)
+            self._tf_rebuild_after_id = self.after(50, self._rebuild_ranking_rows)
         self._update_cum_labels()
 
     def _clear_time_fix(self) -> None:
@@ -935,7 +945,12 @@ class _Col1Mixin:
             self._scroll_target  = pos
             self._scroll_current = pos
 
-        self._scroll_target = max(0.0, min(1.0,
+        # 목표 상한 = 실제 맨 아래 위치(1 - 보이는 비율) — 1.0까지 쌓이면 맨 아래에서 위로 굴려도 한동안 안 움직이던 문제 (2026-12-06)
+        try:
+            _first, _last = cv.yview()
+        except Exception:
+            return
+        self._scroll_target = max(0.0, min(1.0 - (_last - _first),
                                            self._scroll_target + delta_fraction))
 
         if not self._scroll_animating:
@@ -1150,7 +1165,7 @@ class _Col1Mixin:
             # 클릭: 바이낸스 페이지 열기 (_on_select 경유로 처리됨)
             row.bind("<Button-1>",
                      lambda e, s=sym, i=idx: self._on_select(s, i))
-            self._bind_row_children(row, sym, idx, skip={sym_lbl, badge_lbl})
+            self._bind_row_children(row, sym, idx, skip={sym_lbl})   # 유형 배지는 자체 동작 없음 — 행 클릭과 같게 (2026-12-06)
 
     def _row_bg(self, symbol: str, idx: int) -> str:
         """랭킹 행 배경색 단일 정의 — Gold 1위 > Player 숏·혼합·롱 > 홀짝 줄무늬.
@@ -1173,19 +1188,22 @@ class _Col1Mixin:
         for update_idx, (frame, _sym) in enumerate(self._row_frames):
             if update_idx == sel_idx:
                 try:
+                    # 행 배경을 쓰는 특수 칸도 선택색으로 — 고유 색 칸(신규 배지)만 유지 (A5와 같은 기준, 2026-12-06)
+                    old_bg = frame.cget("bg")
                     frame.configure(bg=DARK_SEL,
                                     highlightthickness=1,
                                     highlightbackground=SEL_BORDER)
                     self._recolor(frame, DARK_SEL,
-                                  self._special.get(update_idx, set()))
+                                  {w for w in self._special.get(update_idx, set()) if w.cget("bg") != old_bg})
                 except Exception:
                     pass
             else:
                 row_bg = self._row_bg(_sym, update_idx)
                 try:
+                    old_bg = frame.cget("bg")
                     frame.configure(bg=row_bg, highlightthickness=0)
                     self._recolor(frame, row_bg,
-                                  self._special.get(update_idx, set()))
+                                  {w for w in self._special.get(update_idx, set()) if w.cget("bg") != old_bg})
                 except Exception:
                     pass
 

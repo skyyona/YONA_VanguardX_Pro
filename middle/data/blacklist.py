@@ -100,7 +100,13 @@ class BlacklistManager:
         skipped = 0
         for d in data:
             try:
-                self._entries[d["symbol"]] = BlacklistEntry(**d)
+                e = BlacklistEntry(**d)
+                # 값 형식도 확인 — str 아닌 값(added_utc null 등)은 get_all() 정렬 TypeError로 1열 전체가 빈 화면,
+                # 소문자·공백 심볼은 거래소 심볼과 일치하지 않아 차단 안 됨 → 손상 항목으로 제외·원본 백업 (m9, 2026-12-06)
+                if (not all(isinstance(v, str) for v in (e.symbol, e.added_utc, e.status, e.reason))
+                        or not e.symbol or e.symbol != e.symbol.strip().upper()):
+                    raise ValueError(f"항목 형식 오류: {e.symbol!r}")
+                self._entries[e.symbol] = e
             except Exception:
                 skipped += 1
         if skipped:

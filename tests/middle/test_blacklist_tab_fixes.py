@@ -58,6 +58,7 @@ def _panel(root, cache, status="ok"):
     p._checked_settling, p._checked_blacklist = set(), set()
     p._settling_cache, p._settling_status = list(cache), status
     p._row_frames = []                       # 1열 표시 행 (MiddlePanel.__init__ 기본값)
+    p._sort_mode, p._pending_cache = "24h Ticker", []   # 1열 Sort by·Pending 캐시 (MiddlePanel.__init__ 기본값, m6 2026-12-06)
     p.msgs = []
     p._set_header_message = p.msgs.append    # 3열 헤더 안내 (실앱: MiddlePanel._set_header_message)
     p.calls = []
@@ -231,6 +232,7 @@ def test_col3_header_has_blacklist_button(root, bl, monkeypatch):
 # ── 2·3번: Settling 자동 감지 · 거래 재개 자동 해제 ──────────────
 class _CacheDM:
     """5분 캐시 exchangeInfo만 공급 — 새 조회(fetch_exchange_info)는 호출 횟수만 기록."""
+    _running = True   # 자동 갱신 중 — 5분 자동 감지가 캐시를 재사용하는 상태 (START 전·STOP 뒤는 1회 조회, H5·H6 2026-12-06)
 
     def __init__(self, info, trading=()):
         self.info, self.fetches, self.trading = info, 0, set(trading)

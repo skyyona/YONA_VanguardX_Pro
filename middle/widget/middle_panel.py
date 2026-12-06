@@ -173,6 +173,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._elapsed_sec : int           = 0
         self._timer_running: bool         = False
         self._tick_after_id               = None   # 예약된 다음 Time Fix 틱 (after id)
+        self._tf_rebuild_after_id         = None   # Time Fix 해제 후 예약된 재정렬 (after id, 2026-12-06)
         self._data_ready_after_ids: dict[str, str] = {}   # 종목별 예약된 2열·3열 재생성 (after id)
         self._timer_lbl  : tk.Label | None = None
         self._timefix_btn: tk.Button | None = None
@@ -544,15 +545,18 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
             if update_idx < 0 or update_idx >= len(self._row_frames):
                 continue
             frame, _sym = self._row_frames[update_idx]
+            # 행 배경을 쓰는 특수 칸(M4 준비·추세 단계·남은시간 등)도 선택색으로 — 고유 색 칸(신규 배지)만 유지 (A5와 같은 기준, 2026-12-06)
+            old_bg = frame.cget("bg")
+            skip = {w for w in self._special.get(update_idx, set()) if w.cget("bg") != old_bg}
             if update_idx == sel_idx:
                 frame.configure(bg=DARK_SEL,
                                 highlightthickness=1,
                                 highlightbackground=SEL_BORDER)
-                self._recolor(frame, DARK_SEL, self._special.get(update_idx, set()))
+                self._recolor(frame, DARK_SEL, skip)
             else:
                 row_bg = self._row_bg(_sym, update_idx)
                 frame.configure(bg=row_bg, highlightthickness=0)
-                self._recolor(frame, row_bg, self._special.get(update_idx, set()))
+                self._recolor(frame, row_bg, skip)
 
         # ── Pending Listing: 하이라이트만, 데이터 갱신·ANALYSIS 전환 없음 ──
         #   선택 종목으로도 남기지 않음 (P8: 다른 모드 전환 시 2열이 데이터 없는 상장 예정 종목을 표시하던 문제)

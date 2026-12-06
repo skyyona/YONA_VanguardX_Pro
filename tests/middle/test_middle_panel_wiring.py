@@ -128,7 +128,8 @@ def test_select_sort_cross_column_sequence(mode, state):
     title = _Lbl()
     btn = _Lbl()
     popup = _Popup()
-    p = _panel(_sort_mode="24h Ticker", _sort_btn=btn, _verdict_title_lbl=title,
+    # 다른 모드에서 전환 (현재 모드 재선택은 재생성 없음, 2026-12-06)
+    p = _panel(_sort_mode="Volatility" if mode == "24h Ticker" else "24h Ticker", _sort_btn=btn, _verdict_title_lbl=title,
                _hdr_labels=[_Lbl() for _ in range(6)], _app_state=state, _time_fixed=False)
     p._select_sort(mode, popup)
 

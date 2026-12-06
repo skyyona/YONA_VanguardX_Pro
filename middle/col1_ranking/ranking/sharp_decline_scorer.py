@@ -20,12 +20,13 @@ class SharpDeclineScorer:
 
     # Player 가산 태그 — 하락 태그 중 롱비율·FR 조건만으로 정해지는 3개 제외 (2026-11-16):
     #   FR+ 과열(FR>0.10)·롱 스퀴즈(롱>80·FR>0.10)·FOMO 극단(롱>85·FR>0.08)은 롱쏠림·FR 항목과 같은 조건이라 이중 가점.
-    #   청산 헌터(ATR)·세력 분산(OI·가격)·고래 매도(VSS·BPR)는 다른 정보 포함 → 유지. 3열 Player 가산점 표시도 이 집합 사용.
-    PLAYER_KEYS = frozenset(TagDetector.DECLINE_KEYS - {"FR+ 과열", "롱 스퀴즈", "FOMO 극단"})
+    #   세력 분산(OI·가격)·고래 매도(VSS·BPR)는 다른 정보 포함 → 유지. 3열 Player 가산점 표시도 이 집합 사용.
+    #   청산 헌터도 제외 (2026-12-06) — 엔진 G8 금지 항목(common_hunter)이라 가점 받은 종목이 진입 차단되던 문제.
+    PLAYER_KEYS = frozenset(TagDetector.DECLINE_KEYS - {"FR+ 과열", "롱 스퀴즈", "FOMO 극단", "청산 헌터"})
 
     @classmethod
     def _has_decline_tag(cls, sym: str, player_map: dict | None = None) -> bool:
-        """Player 가산 태그(청산 헌터·세력 분산·고래 매도) 여부 — 절단 전 전체 태그 기준.
+        """Player 가산 태그(세력 분산·고래 매도) 여부 — 절단 전 전체 태그 기준.
         player_map: 1열 재구성 시 계산한 get_player_map() 결과 (없으면 심볼 단독 감지)"""
         if player_map is not None:
             entry = player_map.get(sym)
@@ -64,12 +65,11 @@ class SharpDeclineScorer:
 
     @classmethod
     def get_sorted(cls, data: list, limit: int = 30) -> list:
-        """롱쏠림≥50%·FR≥0 자격 + 점수≥4 필터 → 상위 N개."""
+        """롱쏠림≥50%·FR≥0 자격 + 점수≥4 필터 → 상위 N개 (없으면 빈 목록)."""
         player_map = get_player_map()
         scored = [(r, cls.calc_score(r[0], player_map)) for r in data]
         scored.sort(key=lambda x: (999, -x[1]["vss"]) if not x[1]["qualified"]
                     else (-x[1]["total"], -x[1]["vss"]))
         result = [r for r, res in scored if res["qualified"] and res["total"] >= 4]
-        if not result:
-            result = [r for r, res in scored if res["qualified"]]
+        # 4점 이상이 없으면 빈 목록 — 기준 미달 종목을 선정처럼 보여주던 대체 목록 삭제 (2026-12-06, 4TF T2와 같음)
         return result[:limit]

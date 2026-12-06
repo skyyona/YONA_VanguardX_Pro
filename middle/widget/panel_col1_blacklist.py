@@ -234,12 +234,35 @@ class _Col1BlacklistMixin:
             self._render_settling_tree(t_tree)
 
     def _auto_settling_refresh(self) -> None:
-        """5분마다(앱 시작부터 — Blacklist 탭을 열지 않아도) TRADING 심볼 캐시의 exchangeInfo로
-        Settling 목록 갱신(3번 '● 자동 감지') + 거래 재개 종목 자동 해제(2번). 새 조회 요청은 하지 않는다 (2026-11-22)."""
+        """5분마다(앱 시작부터 — Blacklist 탭을 열지 않아도) exchangeInfo로
+        Settling 목록 갱신(3번 '● 자동 감지') + 거래 재개 종목 자동 해제(2번).
+        자동 갱신 중: TRADING 심볼 캐시 재사용 — 새 조회 없음 (2026-11-22).
+        START 전·STOP 뒤: 캐시가 갱신되지 않아(START 전 탭 조회 실패 재시도 없음·STOP 시점 목록 고정) 작업 스레드에서
+        exchangeInfo 1회 조회(weight 1, rate_gate 경유) → 성공 시 메인 스레드에서 반영, 실패면 기존 목록 유지 (H5·H6, 2026-12-06)."""
         try:
-            info = _ctx._data_mgr.cached_exchange_info() if _ctx._data_mgr is not None else None
-            if info:
-                self._apply_exchange_info(info)
+            dm = _ctx._data_mgr
+            if dm is not None and dm._running:
+                info = dm.cached_exchange_info()
+                if info:
+                    self._apply_exchange_info(info)
+            elif dm is not None:
+                def _load():
+                    try:
+                        info = dm.fetch_exchange_info()
+                    except Exception as e:
+                        logging.warning("Blacklist Settling 자동 감지 조회 실패: %s", e)
+                        return
+                    if info:
+                        self._post(self._apply_exchange_info, info)   # 작업 스레드는 Tk 미호출 (MiddlePanel._post)
+                threading.Thread(target=_load, daemon=True).start()
+            # Blacklist 목록 Change% — 그릴 때만 채워 등록·해제가 없으면 값이 멈춰 있던 문제 (m8, 2026-12-06)
+            b_tree = getattr(self, "_b_tree", None)
+            if b_tree is not None:
+                for row_id in b_tree.get_children():
+                    vals = list(b_tree.item(row_id, "values"))
+                    if len(vals) > 3:
+                        vals[3] = self._get_change_str(vals[2])[0]
+                        b_tree.item(row_id, values=vals)
         except Exception as e:
             logging.warning("Blacklist Settling 자동 감지 실패: %s", e)
         try:
@@ -261,14 +284,7 @@ class _Col1BlacklistMixin:
         # 0행은 '미렌더'와 같음). 탭을 열기 전에 5분 자동 감지가 먼저 돌면 상태 "ok"·캐시 동일로 changed=False가 되어
         # 탭 첫 표시가 빈 화면이던 문제 (N-1, 2026-11-22)
         if t_tree is not None and (changed or released or not t_tree.get_children()):
-            keep = set(self._checked_settling)
-            self._render_settling_tree(t_tree)          # 체크 집합 초기화 후 다시 그림
-            for row_id in t_tree.get_children():
-                vals = list(t_tree.item(row_id, "values"))
-                if vals and vals[0] and vals[2] in keep:
-                    self._checked_settling.add(vals[2])
-                    vals[1] = "☑"
-                    t_tree.item(row_id, values=vals)
+            self._refresh_settling_ui()                 # 목록에 남은 ☑ 체크 유지하며 다시 그림
         if released:
             self._refresh_blacklist_ui()
             self._refresh_ranking_if_affected(released, added=False)   # 해제된 심볼 Ranking 복귀 (수동 Release와 같음)
@@ -282,6 +298,11 @@ class _Col1BlacklistMixin:
             hit = any(s in shown for s in symbols)
         else:
             hit = _ctx._data_mgr is not None and any(_ctx._data_mgr.get_ticker(s) is not None for s in symbols)
+            # Pending Listing 종목은 시세가 없어 위 판정에서 빠짐 — Pending 목록(캐시)에 있으면 재생성,
+            # 새 조회 없이 캐시에서 블랙리스트만 다시 거름 (m6, 2026-12-06)
+            if not hit and self._sort_mode == "Pending Listing":
+                pending = {e.symbol for e in self._pending_cache}
+                hit = any(s in pending for s in symbols)
         if hit:
             self._release_time_fix_for_rebuild()   # 재생성이 고정 순위를 깨므로 Time Fix 자동 해제
             self._rebuild_ranking_rows()
@@ -356,12 +377,20 @@ class _Col1BlacklistMixin:
 
     def _refresh_settling_ui(self) -> None:
         """캐시 기반으로 Settling 목록 즉시 갱신 (API 재조회 없음).
-        Blacklist 추가/해제 후 호출 — 이미 등록된 심볼 제외 표시.
+        Blacklist 추가/해제·자동 감지 후 호출 — 이미 등록된 심볼 제외 표시.
+        사용자가 ☑ 체크해 둔 심볼(목록에 남은 것)은 유지 (m7, 2026-12-06 — 수동 Release 때 체크가 모두 풀리던 문제).
         """
         t_tree = getattr(self, "_t_tree", None)
         if t_tree is None:
             return
-        self._render_settling_tree(t_tree)
+        keep = set(self._checked_settling)
+        self._render_settling_tree(t_tree)          # 체크 집합 초기화 후 다시 그림
+        for row_id in t_tree.get_children():
+            vals = list(t_tree.item(row_id, "values"))
+            if vals and vals[0] and vals[2] in keep:
+                self._checked_settling.add(vals[2])
+                vals[1] = "☑"
+                t_tree.item(row_id, values=vals)
 
     def _refresh_blacklist_ui(self) -> None:
         """Blacklist 하단 목록을 _ctx._bl_mgr 실데이터로 갱신."""
@@ -374,8 +403,11 @@ class _Col1BlacklistMixin:
         if _ctx._bl_mgr is None:
             return
 
-        self._checked_blacklist.clear()   # 갱신 시 체크 초기화
+        # 목록에 남은 심볼의 ☑ 체크는 유지 (m7, 2026-12-06 — 거래 재개 자동 해제 때 사용자 체크가 모두 풀리던 문제)
         entries = _ctx._bl_mgr.get_all()
+        keep = self._checked_blacklist & {e.symbol for e in entries}
+        self._checked_blacklist.clear()
+        self._checked_blacklist.update(keep)
         for idx, entry in enumerate(entries):
             parity = "odd" if idx % 2 == 0 else "even"
             # settling.py _label() 매핑(SETTLING/PRE_SETTLE/HALT/CANCEL_ONLY/DELISTING/DELISTED/CLOSE)
@@ -386,7 +418,7 @@ class _Col1BlacklistMixin:
             else:                                                       color = "dim"
             chg_txt, _ = self._get_change_str(entry.symbol)
             b_tree.insert("", "end",
-                          values=(str(idx + 1), "☐", entry.symbol,
+                          values=(str(idx + 1), "☑" if entry.symbol in keep else "☐", entry.symbol,
                                   chg_txt, entry.added_utc, entry.status),
                           tags=(f"{color}_{parity}",))
 

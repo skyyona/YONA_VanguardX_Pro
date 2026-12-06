@@ -71,7 +71,7 @@ def test_sharp_player_bonus_all_symbols_full_tags(dm, use_map):
     rise = {s: SharpRiseScorer.calc_score(s, pm) for s in dm._ind_cache}
     decl = {s: SharpDeclineScorer.calc_score(s, pm) for s in dm._ind_cache}
     assert rise["CUTUSDT"]["scores"]["player"] == 2 and rise["CUTUSDT"]["has_rise_tag"]
-    assert decl["HUNTUSDT"]["scores"]["player"] == 2        # 상세 갱신 종목이 아니어도 가산
+    assert decl["HUNTUSDT"]["scores"]["player"] == 0        # 청산 헌터 = 엔진 G8 금지 항목 — 가점 없음 (2026-12-06)
     assert decl["WSELLUSDT"]["scores"]["player"] == 2       # 고래 매도 = 하락 태그
     assert rise["HUNTUSDT"]["scores"]["player"] == 0
     assert rise["NONEUSDT"]["scores"]["player"] == 0 and decl["NONEUSDT"]["scores"]["player"] == 0
