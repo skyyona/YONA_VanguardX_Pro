@@ -312,14 +312,18 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # ── 분봉 버튼 바 (Coin Chart 탭 전용) ─────────────────
         self._tf_bar = tk.Frame(col1_f, bg="#161616", pady=4)
         self._tf_bar.pack(fill="x")
-        for tf in ["1분봉", "3분봉", "5분봉", "15분봉", "1시간봉", "4시간봉", "1일봉"]:
-            tk.Radiobutton(self._tf_bar, text=f" {tf} ", variable=self._tf_var, value=tf,
-                           bg="#161616", fg=DIM_TEXT,
-                           activebackground="#161616", activeforeground=ACCENT_BLUE,
-                           selectcolor="#252525", indicatoron=False,
-                           font=("Segoe UI", 7, "bold"), padx=4, pady=4,
-                           relief="flat",
-                           command=self._refresh_chart).pack(side="left", expand=True, fill="x", padx=1)
+        # 7개를 한 번만 만들고 갱신 때는 글자·색만 바꿈 (_refresh_tf_buttons, 2026-12-06 A8) — 글꼴 8 = 분석 중 표시와 같게 (A7)
+        self._tf_btns: list[tk.Radiobutton] = []
+        for tf, _k in self._TF_MAP:
+            btn = tk.Radiobutton(self._tf_bar, text=f" {tf} ", variable=self._tf_var, value=tf,
+                                 bg="#161616", fg=DIM_TEXT,
+                                 activebackground="#1A1A1A", activeforeground=ACCENT_BLUE,
+                                 selectcolor="#252525", indicatoron=False,
+                                 font=("Segoe UI", 8, "bold"), padx=4, pady=4,
+                                 relief="flat",
+                                 command=self._refresh_chart)
+            btn.pack(side="left", expand=True, fill="x", padx=1)
+            self._tf_btns.append(btn)
 
         # ── 차트 영역 + MTF 뷰 (탭 전환으로 show/hide) ────────
         self._chart_f = tk.Frame(col1_f, bg="#0D0D0D")
@@ -650,6 +654,8 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._analysis_mode = False
         # 헤더 메시지 업데이트
         self._set_header_message("← 1열에서 코인 심볼을 클릭하세요")
+        # 2열 Coin Chart·3열 종합분석 안내 — Clear 뒤와 같은 화면 (기존: START 뒤 빈 화면, 2026-12-06 A7)
+        self._show_panel_guides()
         # DataManager 시작
         global _data_mgr
         if _data_mgr is not None and not _data_mgr._running:
@@ -734,17 +740,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                     except Exception:
                         pass
 
-        # Coin Chart 탭에 안내 메시지 표시
-        if getattr(self, "_chart_f", None) is not None:
-            tk.Label(self._chart_f,
-                     text="← 1열에서 코인 심볼을 클릭하세요",
-                     bg="#0D0D0D", fg=DIM_TEXT,
-                     font=("Segoe UI", 10)).pack(expand=True)
-
-        # 분봉 버튼(옛 종목 방향 화살표) 제거 — 다음 종목 선택 때 다시 만듦 (2026-12-05 C8)
-        if getattr(self, "_tf_bar", None) is not None:
-            for w in self._tf_bar.winfo_children():
-                w.destroy()
+        # 분봉 버튼 옛 종목 방향 화살표 지움 (2026-12-05 C8) — 버튼은 유지 (2026-12-06 A8)
+        if getattr(self, "_tf_btns", None) is not None:
+            self._reset_tf_buttons()
 
         # 2열 탭 버튼 상태 초기화 (Coin Chart 기본 활성)
         try:
@@ -763,18 +761,26 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                     except Exception:
                         pass
 
-        # 3열 종합분석 탭에 안내 메시지 표시 (기본 탭)
-        if getattr(self, "_verdict_f", None) is not None:
-            tk.Label(self._verdict_f,
-                     text="← 1열에서 코인 심볼을 클릭하세요",
-                     bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 10)).pack(expand=True)
+        # 2열 Coin Chart·3열 종합분석 탭 안내 메시지
+        self._show_panel_guides()
 
         # 3열 탭 상태 초기화 (종합분석 기본 활성)
         try:
             self._switch_mid_tab("verdict")
         except Exception:
             pass
+
+    def _show_panel_guides(self) -> None:
+        """2열 Coin Chart·3열 종합분석 '1열 클릭' 안내 — 순위 표시 중(RANKING)이고 빈 화면일 때만.
+        STOP 뒤(IDLE)에는 1열이 비어 있어 안내하지 않음 — 헤더가 START 안내, 앱 시작 화면과 같음
+        (기존: START 뒤 빈 화면·STOP 뒤 '1열 클릭' 안내, 2026-12-06 A7)."""
+        if getattr(self, "_app_state", "IDLE") != "RANKING":
+            return
+        for name, bg in (("_chart_f", "#0D0D0D"), ("_verdict_f", DARK_PANEL)):
+            frame = getattr(self, name, None)
+            if frame is not None and not frame.winfo_children():
+                tk.Label(frame, text="← 1열에서 코인 심볼을 클릭하세요", bg=bg, fg=DIM_TEXT,
+                         font=("Segoe UI", 10)).pack(expand=True)
 
     # ── 콜백 기반 갱신 (타이머 제거) ──────────────────────────────
     # 2열/3열은 DataManager 콜백이 발동할 때만 갱신:

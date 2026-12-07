@@ -345,7 +345,7 @@ class MiddleDataManager:
         # WebSocket klines — 선택 심볼 봉 마감 즉시 감지
         self._ws_klines: WebSocketKlines | None = None
         # 2열 Coin Chart 실시간 표시 전용 WS — 엔진 고정과 무관하게 2열이 그리는 화면 선택 종목만 따라감
-        # (set_chart_symbol — 엔진의 1분 갱신 요청 request_selected로는 바뀌지 않음, 2026-11-25 F1).
+        # (set_chart_symbol — 엔진 갱신 요청(refresh_detail_now)·화면 보조 갱신(request_selected)으로는 바뀌지 않음, 2026-11-25 F1).
         # 받은 봉은 _chart_bars 에만 저장 — 엔진·지표·백테스트가 쓰는 마감 봉 캐시(_ohlcv_cache)에는 넣지 않는다.
         self._chart_ws:   WebSocketKlines | None = None
         self._chart_sym:  str = ""
@@ -544,7 +544,7 @@ class MiddleDataManager:
     # ── 2열 Coin Chart 실시간 표시 (2026-11-23 사용자 결정 — 엔진·백테스트는 마감 봉 기준 그대로) ──
     def set_chart_symbol(self, symbol: str) -> None:
         """차트 WS가 따라갈 종목 교체 — 2열이 그리는 화면 선택 종목 (화면 스레드에서만 호출).
-        엔진의 1분 갱신 요청(request_selected)으로는 바뀌지 않는다 — 엔진 고정 중 다른 종목을 볼 때 1분마다
+        엔진 갱신 요청(refresh_detail_now)으로는 바뀌지 않는다 — 엔진 고정 중 다른 종목을 볼 때 1분마다
         차트 WS가 엔진 종목으로 넘어가 실시간 봉이 끊기던 문제 (2026-11-25 F1). 이전 종목의 차트 봉은 버린다."""
         with self._lock:
             if symbol == self._chart_sym:
@@ -629,15 +629,23 @@ class MiddleDataManager:
         hist: dict = {}
         closed: dict = {}
         live = None
+        # 상장 후 첫 봉이 아직 진행 중(마감 봉 0개) — 조회해도 빈 결과라 '로드 중' 고정·30초마다 251봉 재조회하던 문제
+        # (2026-12-06 B1). 이때는 조회하지 않고 진행 중 봉만 그린다 (첫 봉 마감 후 차트 WS 마감 봉·조회로 이어짐)
+        step = _TF_MS.get(interval, 0)
+        ob = self._onboard_map.get(symbol, 0)
+        no_closed = bool(ob and step) and ob // step == int(time.time() * 1000) // step
         with self._lock:
             if symbol == self._chart_sym:
                 slot = self._chart_bars.get(interval)
                 if slot:
                     hist, closed, live = dict(slot["hist"]), dict(slot["closed"]), slot["live"]
-                if interval in _CHART_HIST_LIMITS and not hist:
+                if interval in _CHART_HIST_LIMITS and not hist and not no_closed:
                     self._start_chart_hist(symbol, interval)   # 4h·1d 251봉 — 백그라운드, 1회 (실패 시 30초 뒤)
             connected = self._chart_ws is not None and self._chart_ws.is_connected
-        if not cached and not hist:
+        # 캐시·조회 봉이 없어도 차트 WS 마감 봉이 있으면 그림 — 기존: 캐시가 빈 동안 받은 마감 봉을 버려 '로드 중' (B1b).
+        # 진행 중 봉이 상장 첫 봉이면 그 봉이 막 마감돼 마감 봉 WS가 오기 전(0.01~3초)에도 그대로 그림
+        first_live = bool(ob and step) and live is not None and live.open_time // step == ob // step
+        if not cached and not hist and not closed and not no_closed and not first_live:
             return []
         merged = {b.open_time: b for b in cached}
         merged.update(hist)
@@ -645,7 +653,10 @@ class MiddleDataManager:
         if (live is not None and connected and live.open_time > max(merged, default=0)
                 and int(time.time() * 1000) <= live.close_time + _CHART_LIVE_GRACE_MS):
             merged[live.open_time] = live
-        return [{"t": b.open_time, "o": b.open, "h": b.high, "l": b.low, "c": b.close, "v": b.volume}   # v = 거래량 — 차트 VWAP 가중
+        else:
+            live = None
+        # v = 거래량 — 차트 VWAP 가중 · live = 진행 중 봉 (지지·저항은 마감 봉으로, 2026-12-06 A4)
+        return [{"t": b.open_time, "o": b.open, "h": b.high, "l": b.low, "c": b.close, "v": b.volume, "live": b is live}
                 for b in (merged[k] for k in sorted(merged))]
 
     def get_listing_days(self, symbol: str) -> int:

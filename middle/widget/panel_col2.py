@@ -25,6 +25,8 @@ class _Col2Mixin:
 
     # Coin Chart 실시간 갱신 주기 (진행 중 봉 반영) — 사용자 결정 1초 (2026-11-23)
     _CHART_LIVE_MS = 1000
+    # Coin Chart 표시 봉 수 (가로 칸 수)
+    _CHART_BARS = 60
 
     # ─── 분봉 버튼 갱신 (Trend 방향 + 색상 통합) ─────────────
     _TF_MAP = [
@@ -49,30 +51,23 @@ class _Col2Mixin:
     }
 
     def _refresh_tf_buttons(self) -> None:
-        for w in self._tf_bar.winfo_children():
-            w.destroy()
-
+        """분봉 버튼 글자(방향)·색만 바꿈 — 버튼 7개는 화면 생성 때 만든 것을 재사용 (2026-12-06 A8:
+        기존 갱신마다 삭제·재생성 → 버튼을 누르는 중에 갱신되면 클릭이 사라짐)."""
         sym = self._sel_var.get()
         ind = get_ind(sym)
 
-        for tf_label, tf_key in self._TF_MAP:
+        for btn, (tf_label, tf_key) in zip(self._tf_btns, self._TF_MAP):
             tf_d   = ind.get(tf_key, {})          # KeyError 방지
             arrow  = tf_d.get("dir", "↔")
             col    = tf_d.get("col", DIM_TEXT)
             if not tf_d.get("k_series"):
                 arrow, col = "—", DIM_TEXT   # 봉 부족·준비 전 — MTF 탭 '데이터 부족'과 같은 표시 (기존: 노란 ↔, 2026-12-05)
-            btn_text = f" {tf_label}{arrow} "
-            tk.Radiobutton(
-                self._tf_bar,
-                text=btn_text,
-                variable=self._tf_var, value=tf_label,
-                bg="#161616", fg=col,
-                activebackground="#1A1A1A", activeforeground=col,
-                selectcolor="#252525", indicatoron=False,
-                font=("Segoe UI", 8, "bold"), padx=4, pady=4,
-                relief="flat",
-                command=self._refresh_chart,
-            ).pack(side="left", expand=True, fill="x", padx=1)
+            btn.configure(text=f" {tf_label}{arrow} ", fg=col, activeforeground=col)
+
+    def _reset_tf_buttons(self) -> None:
+        """분봉 버튼 방향 표시 지움 (분석 종료·STOP) — 옛 종목 화살표가 남지 않게 (2026-12-05 C8)."""
+        for btn, (tf_label, _k) in zip(self._tf_btns, self._TF_MAP):
+            btn.configure(text=f" {tf_label} ", fg=DIM_TEXT, activeforeground=ACCENT_BLUE)
 
     # ─── Coin Chart / MTF Stoch RSI / Macro & 4TF Entry 탭 전환 ──
     def _switch_chart_tab(self, tab: str) -> None:
@@ -91,6 +86,7 @@ class _Col2Mixin:
             self._tf_bar.pack(fill="x")
             self._chart_f.pack(fill="both", expand=True)
             self._chart_tab_btn.configure(bg=DARK_PANEL, fg=ACCENT_BLUE)
+            self._refresh_chart()   # 다른 탭에 있는 동안 바뀐 종목·분봉으로 즉시 (기존: 다음 1초 갱신까지 옛 차트, 2026-12-06 A1)
         elif tab == "mtf":
             self._mtf_f.pack(fill="both", expand=True)
             self._mtf_tab_btn.configure(bg=DARK_PANEL, fg=ACCENT_BLUE)
@@ -690,7 +686,7 @@ class _Col2Mixin:
                            fill="#555555", font=("Segoe UI", 11), justify="center")
             return
 
-        chart_data = CoinChart.prepare(candles, sym)   # EMA20·EMA50(전체 봉)·VWAP·지지저항 — 마지막 60봉 (진행 중 봉 포함)
+        chart_data = CoinChart.prepare(candles, sym, show=self._CHART_BARS)   # EMA20·EMA50(전체 봉)·VWAP·지지저항 — 마지막 60봉 (진행 중 봉 포함)
 
         lo  = min(c.l for c in chart_data.candles)
         hi  = max(c.h for c in chart_data.candles)
@@ -703,16 +699,18 @@ class _Col2Mixin:
         # 눈금 소수 자릿수 — fmt_price 자릿수로 눈금 간격이 구분되지 않으면(0.001대 코인 등 같은 숫자 반복) 늘림 (2026-11-25)
         step = rng / 4
         dec  = max(0, math.ceil(-math.log10(step)))
+        # 눈금 5개 같은 자릿수 — fmt_price 자릿수가 바뀌는 경계(1·100 등)에 걸친 차트에서 '0.90000'·'1.000'처럼 섞이던 문제 (2026-12-06 A6)
+        tick_dec = max([dec] + [len(s.split(".")[1]) if "." in s else 0
+                                for s in (fmt_price(lo + rng * i / 4) for i in range(5))])
 
-        def plabel(p: float, extra: int = 0) -> str:
-            s = fmt_price(p)
-            cur = len(s.split(".")[1]) if "." in s else 0
-            need = min(dec + extra, 10)
-            return s if need <= cur else f"{p:,.{need}f}"
+        def plabel(p: float, d: int) -> str:
+            return f"{p:,.{min(d, 10)}f}"
         pl, pr, pt, pb = 10, 70, 24, 18   # 오른쪽 여백 = 가격 눈금·현재가 표시
         cw = W - pl - pr
         ch = H - pt - pb
-        bw = cw / len(chart_data.candles)
+        # 봉 폭 = 표시 칸 60 기준 — 봉이 적으면(신규 상장) 오른쪽(현재가 쪽)에 붙여 그림 (기존: 봉 1개가 화면 절반 폭, 2026-12-06 A9)
+        bw = cw / self._CHART_BARS
+        x0 = pl + (self._CHART_BARS - len(chart_data.candles)) * bw
 
         def py(p: float) -> float:
             return pt + ch * (1 - (p - lo) / rng)
@@ -727,14 +725,14 @@ class _Col2Mixin:
             gp = lo + rng * i / 4
             gy = py(gp)
             cv.create_line(pl, gy, W - pr, gy, fill="#1C1C1C", width=1)
-            tid = cv.create_text(W - pr + 6, gy, text=plabel(gp), fill=DIM_TEXT,
+            tid = cv.create_text(W - pr + 6, gy, text=plabel(gp, tick_dec), fill=DIM_TEXT,
                                  font=("Consolas", 7), anchor="w")
             tb = cv.bbox(tid)   # 실제 글꼴 크기로 판정
             if tb[1] < ly + 7 and tb[3] > ly - 7:
                 cv.delete(tid)
 
         for i, c in enumerate(chart_data.candles):
-            x   = pl + (i + 0.5) * bw
+            x   = x0 + (i + 0.5) * bw
             col = POSITIVE if c.is_bullish else NEGATIVE
             cv.create_line(x, py(c.l), x, py(c.h), fill=col, width=1)
             bdy = max(bw * 0.55, 2)
@@ -743,17 +741,17 @@ class _Col2Mixin:
                 y1 -= 1
             cv.create_rectangle(x - bdy/2, y1, x + bdy/2, y2, fill=col, outline="")
 
-        pts = [(pl + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.ema20_line)]
+        pts = [(x0 + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.ema20_line)]
         if len(pts) > 1:
             flat = [coord for p in pts for coord in p]
             cv.create_line(*flat, fill=ACCENT_BLUE, width=1, smooth=True)
 
-        e50pts = [(pl + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.ema50_line)]
+        e50pts = [(x0 + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.ema50_line)]
         if len(e50pts) > 1:
             e50flat = [coord for p in e50pts for coord in p]
             cv.create_line(*e50flat, fill=YELLOW, width=1, smooth=True)
 
-        vpts = [(pl + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.vwap_line)]
+        vpts = [(x0 + (i + 0.5) * bw, py(v)) for i, v in enumerate(chart_data.vwap_line)]
         if len(vpts) > 1:
             vflat = [coord for p in vpts for coord in p]
             cv.create_line(*vflat, fill="#BBBBBB", width=1, smooth=True, dash=(4, 3))
@@ -776,7 +774,7 @@ class _Col2Mixin:
         cv.create_line(pl, ly, W - pr, ly, fill=lcol, width=1, dash=(2, 2))
         cv.create_rectangle(W - pr + 2, ly - 7, W - 2, ly + 7, fill=lcol, outline="")
         # 현재가 — 눈금보다 1자리 더 (봉 사이 가격 변화가 보이게)
-        cv.create_text(W - pr + 6, ly, text=plabel(last.c, 1), fill="#000000",
+        cv.create_text(W - pr + 6, ly, text=plabel(last.c, max(tick_dec, dec + 1)), fill="#000000",
                        font=("Consolas", 7, "bold"), anchor="w")
 
         # ── 그림 영역 밖 가리기 — 세로 범위는 봉 고가·저가 기준이라, 전체 봉으로 계산한 EMA가 왼쪽 첫 봉들에서

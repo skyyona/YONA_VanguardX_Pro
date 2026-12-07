@@ -29,8 +29,8 @@ class ChartData:
     ema20_line:    list[float]        # EMA 20
     ema50_line:    list[float]        # EMA 50
     vwap_line:     list[float]        # VWAP
-    support_level: float | None       # 최근 20봉 저점
-    resist_level:  float | None       # 최근 20봉 고점
+    support_level: float | None       # 최근 마감 20봉 저점
+    resist_level:  float | None       # 최근 마감 20봉 고점
     symbol:        str = ""
 
 
@@ -71,7 +71,8 @@ class CoinChart:
             for c in shown
         ]
 
-        lookback      = shown[-20:]
+        # 진행 중 봉 제외 — 포함하면 지지선이 내려가는 현재 저가를 따라가 이탈이 보이지 않음 (2026-12-06 A4)
+        lookback      = [c for c in shown if not c.get("live")][-20:]
         support_level = min(c["l"] for c in lookback) if lookback else None
         resist_level  = max(c["h"] for c in lookback) if lookback else None
 

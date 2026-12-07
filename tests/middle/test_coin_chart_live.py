@@ -5,7 +5,7 @@ tests/middle/test_coin_chart_live.py
     연결 직후 심볼이 바뀌었거나 종료 중이면 닫고 새 심볼로 재연결 (R-5) · 메시지 처리 오류 1번만 기록
  ② get_chart_bars: 마감 봉 캐시 + 차트 WS 마감 봉 + 진행 중 봉 합치기 · 캐시 불변 · 화면 스레드 조회 없음 · 종목 전환 시 초기화
     진행 중 봉은 연결 중·마지막 마감 봉보다 새 봉·기간 끝난 뒤 10초 안일 때만 · 마감 봉이 오면 그 봉의 진행 중 값 버림 (R-2)
- ③ 차트 종목 = 2열이 그리는 화면 선택 종목 — 엔진 1분 갱신 요청(request_selected)으로는 안 바뀜 (F1)
+ ③ 차트 종목 = 2열이 그리는 화면 선택 종목 — 엔진 갱신 요청(refresh_detail_now)으로는 안 바뀜 (F1)
  ④ 4h·1d 차트 전용 251봉 백그라운드 조회 1회 (R-3) · 마감 봉 사이 빈칸 → 다시 받아 채움 (R-5)
  ⑤ CoinChart.prepare: EMA는 전체 봉으로 계산 후 표시 60봉 · VWAP·지지저항은 표시 구간
  ⑥ 차트 그리기: 진행 중 봉 = 마지막 캔들 · 현재가 · 가격 눈금 · 'Fallback Mode' 없음 · 캔버스 재사용
@@ -235,7 +235,8 @@ def test_engine_refresh_request_does_not_move_chart_symbol(dm, monkeypatch):
     dm.set_chart_symbol("SELUSDT")
     dm._on_chart_live("SELUSDT", "1m", _bar(T, 1, 2, 0.5, 1.5))
     dm._engine_sym = "ENGUSDT"
-    dm.request_selected("ENGUSDT")                                      # 엔진 1분 갱신 요청 (sel_refresher)
+    dm.refresh_detail_now("ENGUSDT")                                    # 엔진 갱신 요청 (2026-12-05 C8 뒤 경로)
+    dm.request_selected("ENGUSDT")                                      # 화면 보조 갱신 요청도 차트 종목은 그대로
     assert dm._chart_sym == "SELUSDT" and dm._chart_ws.calls == ["SELUSDT"]
     assert dm.get_chart_bars("SELUSDT", "1m")[-1]["c"] == 1.5            # 실시간 봉 유지 (기존: 버려짐)
 
@@ -379,14 +380,14 @@ def test_draw_chart_live_last_candle_price_axis_no_fallback(root, monkeypatch):
     p._refresh_chart()
     t = _texts(p)
     assert "ABCUSDT  1분봉" in t and not any("Fallback" in x for x in t)
-    assert fmt_price(103.25) in t                                        # 현재가 = 진행 중 봉 종가 (일반 가격 표시 그대로)
-    assert fmt_price(104.0) in t and fmt_price(99.0) in t                # 가격 눈금 위·아래 끝
+    assert "103.250" in t                                                # 현재가 = 진행 중 봉 종가 (눈금과 같은 자릿수, A6)
+    assert "104.000" in t and "99.000" in t                              # 가격 눈금 위·아래 끝 — 100 경계에 걸쳐도 같은 자릿수 (A6)
     assert _ctx._data_mgr.chart_syms[-1] == "ABCUSDT"                    # 차트 WS = 그리는 종목 (F1)
     cv1 = p._chart_f.winfo_children()[0]
     bars[-1] = dict(bars[-1], c=103.75)                                  # 진행 중 봉 갱신
     p._refresh_chart()
     assert p._chart_f.winfo_children() == [cv1]                          # 캔버스 재사용 (새 위젯 아님)
-    assert fmt_price(103.75) in _texts(p) and fmt_price(103.25) not in _texts(p)
+    assert "103.750" in _texts(p) and "103.250" not in _texts(p)
 
 
 def test_draw_chart_empty_shows_loading(root, monkeypatch):
@@ -443,7 +444,7 @@ def test_draw_chart_ema_outside_range_hidden_in_margins(root, monkeypatch, befor
         top = cv.find_overlapping(x, y, x, y)[-1]                        # 그 점에서 맨 위에 보이는 것
         assert top == title or (cv.type(top) == "rectangle" and cv.itemcget(top, "fill") == bg), (x, y)
     labels = _axis_labels(p)                                             # 가격 눈금 = 봉 범위 그대로 (EMA로 넓히지 않음)
-    assert labels[0] == fmt_price(after - 1) and labels[-1] == fmt_price(after + 1)
+    assert labels[0] == f"{after - 1:.3f}" and labels[-1] == f"{after + 1:.3f}"   # 99~101 — 같은 자릿수 (A6)
     masks = [i for i in cv.find_all() if cv.type(i) == "rectangle" and cv.itemcget(i, "fill") == bg]
     assert len(masks) == 2 and all(cv.coords(m)[2] == W - pr for m in masks)   # 오른쪽 눈금·현재가 영역은 덮지 않음
     assert cv.coords(masks[0])[3] < pt and cv.coords(masks[1])[1] > H - pb      # 맨 위·아래 눈금선은 남김
@@ -460,7 +461,7 @@ def test_draw_chart_price_box_hides_overlapping_axis_label(root, monkeypatch, la
     p._refresh_chart()
     cv = p._chart_f.winfo_children()[0]
     W = p._chart_f.winfo_width()
-    grid = [fmt_price(99.0 + 1.25 * k) for k in range(5)]
+    grid = [f"{99.0 + 1.25 * k:.3f}" for k in range(5)]                 # 100 경계에 걸쳐도 같은 자릿수 (A6)
     assert _axis_labels(p) == [g for k, g in enumerate(grid) if k not in hidden]
     box = [cv.coords(i) for i in cv.find_all() if cv.type(i) == "rectangle" and cv.coords(i)[0] > W - 70][0]
     for i in cv.find_all():                                              # 남은 눈금 글자는 상자와 겹치지 않음
@@ -468,7 +469,7 @@ def test_draw_chart_price_box_hides_overlapping_axis_label(root, monkeypatch, la
             b = cv.bbox(i)
             assert b[3] <= box[1] or b[1] >= box[3]
     assert len([i for i in cv.find_all() if cv.type(i) == "line" and cv.itemcget(i, "fill") == "#1C1C1C"]) == 5
-    assert fmt_price(last_c) in _texts(p)                                # 현재가는 상자에 표시
+    assert f"{last_c:.3f}" in _texts(p)                                  # 현재가는 상자에 표시
 
 
 def _bars_100():
