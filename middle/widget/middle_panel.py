@@ -771,16 +771,14 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
             pass
 
     def _show_panel_guides(self) -> None:
-        """2열 Coin Chart·3열 종합분석 '1열 클릭' 안내 — 순위 표시 중(RANKING)이고 빈 화면일 때만.
+        """2열 Coin Chart·MTF·Macro·3열 종합분석 '1열 클릭' 안내 — 순위 표시 중(RANKING)이고 빈 화면일 때만 (_show_select_guide).
         STOP 뒤(IDLE)에는 1열이 비어 있어 안내하지 않음 — 헤더가 START 안내, 앱 시작 화면과 같음
-        (기존: START 뒤 빈 화면·STOP 뒤 '1열 클릭' 안내, 2026-12-06 A7)."""
-        if getattr(self, "_app_state", "IDLE") != "RANKING":
-            return
-        for name, bg in (("_chart_f", "#0D0D0D"), ("_verdict_f", DARK_PANEL)):
+        (기존: START 뒤 빈 화면·STOP 뒤 '1열 클릭' 안내, 2026-12-06 A7). MTF·Macro 포함 — Sort by Sharp·4TF로 START하면
+        보이는 탭이 MTF·Macro인데 빈 화면이던 문제 (2026-12-07 M1)."""
+        for name in ("_chart_f", "_mtf_f", "_macro_f", "_verdict_f"):
             frame = getattr(self, name, None)
-            if frame is not None and not frame.winfo_children():
-                tk.Label(frame, text="← 1열에서 코인 심볼을 클릭하세요", bg=bg, fg=DIM_TEXT,
-                         font=("Segoe UI", 10)).pack(expand=True)
+            if frame is not None:
+                self._show_select_guide(frame)
 
     # ── 콜백 기반 갱신 (타이머 제거) ──────────────────────────────
     # 2열/3열은 DataManager 콜백이 발동할 때만 갱신:

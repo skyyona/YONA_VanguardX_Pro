@@ -45,45 +45,10 @@ class StochRSI:
         smooth_k:     int = SMOOTH_K,
         smooth_d:     int = SMOOTH_D,
     ) -> StochRSIResult:
-        """StochRSI K·D 계산.
-        bars: 시간 순 OHLCV (최소 rsi_period + stoch_period + smooth_k + smooth_d 개 필요)
+        """StochRSI K·D 계산 — calculate_with_series 결과의 K·D·방향만 (같은 계산 두 벌 통합, 2026-12-07).
+        bars: 시간 순 OHLCV (최소 rsi_period + stoch_period + smooth_k + smooth_d + 2 개 필요)
         """
-        closes = [b.close for b in bars]
-        min_needed = rsi_period + stoch_period + smooth_k + smooth_d + 2
-
-        if len(closes) < min_needed:
-            return StochRSIResult(50.0, 50.0, "↔")
-
-        # ── 1. RSI 시리즈 ────────────────────────────
-        rsi_series = cls._rsi_series(closes, rsi_period)
-
-        # ── 2. 스토캐스틱 시리즈 ────────────────────
-        stoch_series: list[float] = []
-        for i in range(stoch_period - 1, len(rsi_series)):
-            window = rsi_series[i - stoch_period + 1 : i + 1]
-            lo, hi = min(window), max(window)
-            if hi == lo:
-                stoch_series.append(50.0)
-            else:
-                stoch_series.append((rsi_series[i] - lo) / (hi - lo) * 100.0)
-
-        if len(stoch_series) < smooth_k + smooth_d:
-            return StochRSIResult(50.0, 50.0, "↔")
-
-        # ── 3. K = stoch 의 SMA(smooth_k) ───────────
-        k_series = cls._sma(stoch_series, smooth_k)
-
-        if len(k_series) < smooth_d:
-            return StochRSIResult(50.0, 50.0, "↔")
-
-        # ── 4. D = K 의 SMA(smooth_d) ────────────────
-        d_series = cls._sma(k_series, smooth_d)
-
-        k = k_series[-1]
-        d = d_series[-1]
-
-        direction = cls._classify(k, d)
-        return StochRSIResult(k=k, d=d, direction=direction)
+        return cls.calculate_with_series(bars, rsi_period, stoch_period, smooth_k, smooth_d)[0]
 
     @classmethod
     def calculate_with_series(

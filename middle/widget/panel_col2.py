@@ -5,6 +5,7 @@ middle/widget/panel_col2.py
 from __future__ import annotations
 import logging
 import math
+import time
 import tkinter as tk
 import tkinter.ttk as ttk
 from tkinter import font as tkfont
@@ -17,6 +18,7 @@ import middle.widget.shared_context as _ctx
 
 # 2열 계산 전담 모듈
 from middle.col2_chart_indicators.coin_chart import CoinChart
+from middle.col2_chart_indicators.mtf_stochrsi import StochRSI
 from middle.col2_chart_indicators.macro_4tf_entry import MacroFourTFEntry, TF_KEY, DATA_SHORT
 
 
@@ -131,55 +133,70 @@ class _Col2Mixin:
             self._mtf_rows = self._build_mtf_rows()
         self._update_mtf(sym)
 
+    _MTF_TF_MS = {"tf1": 60_000, "tf3": 180_000, "tf5": 300_000, "tf15": 900_000,
+                  "tf1h": 3_600_000, "tf4h": 14_400_000, "tf1d": 86_400_000}
+
     @staticmethod
-    def _mtf_signal(k: float, d: float) -> tuple[int, str, str]:
-        """K−D 차이·과매수/과매도로 점수·신호명·색 (방향 기준 K−D 2 = 엔진 MIN_SPREAD, 80·20 = 품질 등급 기준)."""
+    def _mtf_prev_diff(tf_d: dict) -> float | None:
+        """직전 마감 봉의 K−D (k_series·d_series는 둘 다 최신 봉에서 끝남) — 없으면 None."""
+        ks, ds = tf_d.get("k_series") or [], tf_d.get("d_series") or []
+        return ks[-2] - ds[-2] if len(ks) >= 2 and len(ds) >= 2 else None
+
+    @staticmethod
+    def _mtf_signal(k: float, d: float, prev_diff: float | None = None) -> tuple[int, str, str]:
+        """K−D 차이·과매수/과매도로 점수·신호명·색 (방향 기준 K−D ≥ 2 = 엔진 MIN_SPREAD·_classify, 80·20 = 품질 등급 기준).
+        K−D 0.5~2: 직전 봉보다 차이가 줄면 '교차 수렴 중', 교차 직후·벌어지는 중이면 '형성 중' (2026-12-07 M2 —
+        기존: 모두 '수렴 중', 실측 약 20%가 실제로는 벌어지는 중). 직전 봉 값 없으면 '수렴 중'."""
         diff = k - d
-        if diff > 2:
+        if diff >= StochRSI.MIN_SPREAD:
             if k > 80:  return +1, "과매수 진입 ⚠",       ORANGE
             if k < 20:  return +2, "과매도 골든크로스 !!",  POSITIVE
             return           +1, "골든크로스",             "#8ad7b5"
-        if diff < -2:
+        if diff <= -StochRSI.MIN_SPREAD:
             if k > 80:  return -2, "과매수 데드크로스 !!", NEGATIVE
             if k < 20:  return -1, "과매도 데드크로스",    NEGATIVE
             return           -1, "데드크로스",             ORANGE
-        if diff >  0.5: return 0, "교차 수렴 중 ↓",        YELLOW
-        if diff < -0.5: return 0, "교차 수렴 중 ↑",        YELLOW
+        if abs(diff) > 0.5:
+            if prev_diff is not None and (prev_diff * diff <= 0 or abs(diff) > abs(prev_diff)):
+                return 0, ("골든크로스 형성 중" if diff > 0 else "데드크로스 형성 중"), YELLOW
+            return 0, ("교차 수렴 중 ↓" if diff > 0 else "교차 수렴 중 ↑"), YELLOW
         return               0, "교차 대기",               YELLOW
 
     @staticmethod
-    def _mtf_time_text(elapsed: str | None) -> str:
-        """경과 표시 — 데이터 값('N시간 전', 엔진·백테스트 공용 형식)은 그대로 두고 화면에서만 24시간 이상을 'N일 전'으로."""
-        if not elapsed:
-            return "—"
-        if "시간 전" in elapsed:
-            try:
-                h = int(elapsed.split("시간")[0].strip())
-                if h >= 24:
-                    return f"{h // 24}일 전"
-            except ValueError:
-                pass
-        return elapsed
+    def _mtf_time_text(sec: float, floor: bool) -> str:
+        """경과 표시 — 엔진·백테스트 공용 elapsed 문자열과 같은 단위(방금·N분 전·N시간 전) + 화면에서만 24시간 이상 'N일 전'.
+        받은 봉 전체가 같은 방향(실제 시작은 그 이전)이면 '≥' (2026-12-07)."""
+        if sec < 60:      t = "방금"
+        elif sec < 3600:  t = f"{int(sec // 60)}분 전"
+        elif sec < 86400: t = f"{int(sec // 3600)}시간 전"
+        else:             t = f"{int(sec // 86400)}일 전"
+        return f"≥ {t}" if floor else t
 
     @staticmethod
-    def _mtf_time_col(elapsed: str | None, sig_col: str) -> str:
-        """경과 시간 글자 색 — 30분 이내 신호색, 3시간 이내 옅은 신호색, 그 외 회색."""
-        if elapsed:
-            if elapsed == "방금":          return sig_col
-            if "분 전" in elapsed:
-                try:
-                    if int(elapsed.split("분")[0].strip()) <= 30:
-                        return sig_col
-                except ValueError: pass
-                return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
-            if "시간 전" in elapsed:
-                try:
-                    if int(elapsed.split("시간")[0].strip()) <= 3:
-                        return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
-                except ValueError: pass
-                return DIM_TEXT
-            return DIM_TEXT
+    def _mtf_time_col(bars_ago: float, sig_col: str) -> str:
+        """경과 글자 색 — 그 분봉 기준 6봉 이내 신호색, 36봉 이내 옅은 신호색, 그 외 회색
+        (5분봉 = 30분·3시간 — 기존 기준. 기존은 분봉과 무관한 절대 시간이라 1분봉 30봉 지난 교차도 새 신호 색, 2026-12-07)."""
+        if bars_ago <= 6:  return sig_col
+        if bars_ago <= 36: return "#8ad7b5" if sig_col in (POSITIVE, "#8ad7b5") else ORANGE
         return DIM_TEXT
+
+    def _set_mtf_time(self, row: dict, now_ms: float) -> None:
+        """행 경과 시간 글자·색 — 방향 시작 시각(since)부터 지금까지."""
+        if row["since"] is None:
+            row["time"].configure(text="—", fg=DIM_TEXT)
+            return
+        ms = max(0.0, now_ms - row["since"])
+        row["time"].configure(text=self._mtf_time_text(ms / 1000.0, row["floor"]),
+                              fg=self._mtf_time_col(ms / self._MTF_TF_MS[row["key"]], row["sig_col"]))
+
+    def _tick_mtf_time(self) -> None:
+        """1초마다 경과 시간 글자만 다시 계산 — 데이터 갱신(11~44초 간격) 사이 1분 늦게 보이던 문제 (2026-12-07 M3)."""
+        rows = getattr(self, "_mtf_rows", None)
+        if not rows or not rows[0]["box"].winfo_exists():
+            return
+        now_ms = time.time() * 1000
+        for row in rows:
+            self._set_mtf_time(row, now_ms)
 
     def _build_mtf_rows(self) -> list[dict]:
         """분봉 7행 위젯 생성 (값 없이) — 값은 _update_mtf가 채움."""
@@ -218,7 +235,8 @@ class _Col2Mixin:
             tk.Frame(box, bg="#222222", height=1).pack(fill="x")
 
             row = {"key": tf_key, "box": box, "sc": sc, "dir": dr, "k": kl, "d": dl, "bar": bar,
-                   "time": tl, "div": dv, "sig": sg, "kv": None, "fc": DIM_TEXT}
+                   "time": tl, "div": dv, "sig": sg, "kv": None, "fc": DIM_TEXT,
+                   "since": None, "floor": False, "sig_col": DIM_TEXT}
             bar.bind("<Configure>", lambda e, r=row: self._draw_mtf_bar(r))
             rows.append(row)
         return rows
@@ -244,6 +262,7 @@ class _Col2Mixin:
         """분봉 7행 값 갱신 (위젯 재생성 없음) + 다이버전스 요약(바뀔 때만 다시 만듦)."""
         ind = get_ind(sym)
         div_tfs: list[tuple[str, str]] = []
+        now_ms = time.time() * 1000
         for i, row in enumerate(self._mtf_rows):
             tf_d = ind.get(row["key"], {})                 # KeyError 방지
             if not tf_d.get("k_series"):
@@ -253,7 +272,8 @@ class _Col2Mixin:
                 row["dir"].configure(text="", fg=DIM_TEXT)
                 row["k"].configure(text="K:   —", fg=DIM_TEXT)
                 row["d"].configure(text="D:   —")
-                row["time"].configure(text="—", fg=DIM_TEXT)
+                row["since"] = None
+                self._set_mtf_time(row, now_ms)
                 row["div"].pack_forget()
                 row["sig"].configure(text="데이터 부족", fg=DIM_TEXT)
                 row["kv"] = None
@@ -262,15 +282,15 @@ class _Col2Mixin:
             k       = tf_d.get("k", 50.0)
             dv      = tf_d.get("d", 50.0)
             col     = tf_d.get("col", DIM_TEXT)
-            elapsed = tf_d.get("elapsed")
             div     = tf_d.get("div")
-            score, sig_text, sig_col = self._mtf_signal(k, dv)
+            score, sig_text, sig_col = self._mtf_signal(k, dv, self._mtf_prev_diff(tf_d))
             row["sc"].configure(text=f"[{score:+d}]" if score != 0 else "[ 0]",
                                 fg=POSITIVE if score > 0 else (NEGATIVE if score < 0 else YELLOW))
             row["dir"].configure(text=tf_d.get("dir", "↔"), fg=col)
             row["k"].configure(text=f"K:{k:5.1f}", fg=col)
             row["d"].configure(text=f"D:{dv:5.1f}")
-            row["time"].configure(text=self._mtf_time_text(elapsed), fg=self._mtf_time_col(elapsed, sig_col))
+            row["since"], row["floor"], row["sig_col"] = tf_d.get("since"), tf_d.get("since_floor", False), sig_col
+            self._set_mtf_time(row, now_ms)
             if div in ("bull", "bear"):
                 div_tfs.append((self._MTF_TF_ROWS[i][0].strip(), div))
                 row["div"].configure(text="⚡ 상승 다이버전스" if div == "bull" else "⚠ 하락 다이버전스",
@@ -594,7 +614,7 @@ class _Col2Mixin:
             q_ic, q_tx, q_cl = "─", f"1M {DATA_SHORT}", DIM_TEXT
         elif cnt4 == 4:
             # 4/4 = 1M도 기준 방향(K−D ≥ 2)과 같음 — 과매도·과매수 위치로 타점 구분
-            _, sig_tx, sig_col = self._mtf_signal(k1, d1)
+            _, sig_tx, sig_col = self._mtf_signal(k1, d1, self._mtf_prev_diff(t1))
             if base4 == "▲" and k1 < 20:   q_ic, q_tx, q_cl = "★", f"최적 타점  K:{k1:.1f}  과매도 골든크로스", POSITIVE
             elif base4 == "▼" and k1 > 80: q_ic, q_tx, q_cl = "★", f"최적 타점  K:{k1:.1f}  과매수 데드크로스", NEGATIVE
             elif base4 == "▲" and k1 > 80: q_ic, q_tx, q_cl = "⚠", f"추격 주의  K:{k1:.1f}  과매수 진입", ORANGE
@@ -639,6 +659,10 @@ class _Col2Mixin:
                     and self._sel_var.get()
                     and self._chart_f.winfo_ismapped()):
                 self._refresh_chart()
+            elif (getattr(self, "_app_state", "IDLE") == "ANALYSIS"
+                    and getattr(self, "_cur_chart_tab", "chart") == "mtf"
+                    and self._mtf_f.winfo_ismapped()):
+                self._tick_mtf_time()   # MTF 탭 — 경과 시간 글자만 (2026-12-07 M3)
         except tk.TclError:
             pass
         except Exception:

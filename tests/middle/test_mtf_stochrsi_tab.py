@@ -95,8 +95,9 @@ def root():
     r.destroy()
 
 
-def _tf(k, d, direction="▲", elapsed="5분 전", div=None, series=True):
+def _tf(k, d, direction="▲", elapsed="5분 전", div=None, series=True, since_sec=300):
     return {"dir": direction, "col": "#4EA1FF", "k": k, "d": d, "elapsed": elapsed, "div": div,
+            "since": time.time() * 1000 - since_sec * 1000, "since_floor": False,   # 화면 경과 = since부터 (2026-12-07 M3)
             "k_series": [k] * 5 if series else [], "d_series": []}
 
 
@@ -186,7 +187,7 @@ def test_panel_divergence_tag_and_summary(root, monkeypatch):
 
 def test_panel_days_display_keeps_data_format(root, monkeypatch):
     ind = {k: _tf(70.0, 60.0) for k in KEYS}
-    ind["tf1d"] = _tf(90.0, 80.0, elapsed="240시간 전")
+    ind["tf1d"] = _tf(90.0, 80.0, elapsed="240시간 전", since_sec=240 * 3600 + 30)
     p, _ = _panel(root, monkeypatch, ind)
     p._refresh_mtf()
     t = _texts(p._mtf_f)

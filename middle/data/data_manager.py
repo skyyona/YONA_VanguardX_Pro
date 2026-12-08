@@ -149,13 +149,10 @@ def _fmt_elapsed(seconds: float) -> str:
     return f"{int(seconds // 3600)}시간 전"
 
 
-def _state_elapsed(bars: list[OHLCVBar], ks: list[float], now_ms: int) -> str | None:
-    """StochRSI 방향(K−D ≥ MIN_SPREAD ▲/▼)이 실제로 시작된 봉의 마감부터 경과 (2026-11-28).
-    백테스트 tf5 교차 추적(backtest_runner: 방향이 처음 나타난 1m 봉 시각부터, _bt_fmt_elapsed)과 같은 정의·형식.
-    기존은 앱이 그 방향을 처음 본 시각부터 → START 직후·처음 보는 종목은 실제 10일 된 방향도 '방금'·'1분 전'
-    (엔진 G6 품질 등급 지속성 점수가 백테스트와 달랐음, 실측 처음 볼 때 71%).
-    ks = calculate_with_series() K 시리즈 (ks[i] ↔ bars[len(bars) - len(ks) + i]). 방향 없음(↔)·계산 불가 → None.
-    받은 봉 전체가 같은 방향이면 받은 첫 봉부터 (실제는 그 이상)."""
+def _state_since(bars: list[OHLCVBar], ks: list[float]) -> tuple[int, bool] | None:
+    """StochRSI 방향(K−D ≥ MIN_SPREAD ▲/▼)이 실제로 시작된 봉의 마감 시각(ms)과 하한 여부 — 방향 없음(↔)·계산 불가 → None.
+    ks = calculate_with_series() K 시리즈 (ks[i] ↔ bars[len(bars) - len(ks) + i]).
+    받은 봉 전체가 같은 방향이면 받은 첫 봉 — 실제 시작은 그 이전이라 하한 True (화면 '≥' 표시, 2026-12-07)."""
     if len(ks) < StochRSI.SMOOTH_D:
         return None
     ds = StochRSI._sma(ks, StochRSI.SMOOTH_D)
@@ -166,8 +163,20 @@ def _state_elapsed(bars: list[OHLCVBar], ks: list[float], now_ms: int) -> str | 
     i = len(pairs) - 1
     while i > 0 and StochRSI._classify(*pairs[i - 1]) == cur:
         i -= 1
-    start_bar = bars[len(bars) - len(pairs) + i]
-    return _fmt_elapsed(max(0.0, (now_ms - (start_bar.close_time + 1)) / 1000.0))
+    return bars[len(bars) - len(pairs) + i].close_time + 1, i == 0
+
+
+def _state_elapsed(bars: list[OHLCVBar], ks: list[float], now_ms: int) -> str | None:
+    """StochRSI 방향(K−D ≥ MIN_SPREAD ▲/▼)이 실제로 시작된 봉의 마감부터 경과 (2026-11-28).
+    백테스트 tf5 교차 추적(backtest_runner: 방향이 처음 나타난 1m 봉 시각부터, _bt_fmt_elapsed)과 같은 정의·형식.
+    기존은 앱이 그 방향을 처음 본 시각부터 → START 직후·처음 보는 종목은 실제 10일 된 방향도 '방금'·'1분 전'
+    (엔진 G6 품질 등급 지속성 점수가 백테스트와 달랐음, 실측 처음 볼 때 71%).
+    ks = calculate_with_series() K 시리즈 (ks[i] ↔ bars[len(bars) - len(ks) + i]). 방향 없음(↔)·계산 불가 → None.
+    받은 봉 전체가 같은 방향이면 받은 첫 봉부터 (실제는 그 이상)."""
+    since = _state_since(bars, ks)
+    if since is None:
+        return None
+    return _fmt_elapsed(max(0.0, (now_ms - since[0]) / 1000.0))
 
 
 def _days_since_listing(onboard_date_ms: int) -> int:
@@ -269,17 +278,23 @@ def _read_logged_times(path: Path, tail_bytes: int = 262_144) -> dict[str, int]:
     return out
 
 
-def _stoch_tf_dict(r: StochRSIResult | None) -> dict:
-    """StochRSIResult → tf dict (SYMBOL_IND 포맷)."""
+def _stoch_tf_dict(r: StochRSIResult | None, bars: list[OHLCVBar] = (), ks: list[float] = (),
+                   now_ms: int = 0, recent_volumes: list[float] = ()) -> dict:
+    """StochRSIResult → tf dict (SYMBOL_IND 포맷) — 상세 갱신·STAGE3 공용 (2026-12-07: 같은 코드 두 곳 통합).
+    r 없음(봉 부족·계산 불가) → 기본값. elapsed = 엔진 G6·백테스트 공용 문자열(_state_elapsed),
+    since·since_floor = 방향 시작 시각(ms)·하한 여부 — 2열 MTF 탭이 1초마다 경과를 다시 계산하는 데 사용."""
     if r is None:
         return {"dir": "↔", "col": _YEL, "k": 50.0, "d": 50.0,
-                "elapsed": None, "div": None,
+                "elapsed": None, "div": None, "since": None, "since_floor": False,
                 "k_series": [], "d_series": [], "recent_volumes": []}
-    # elapsed: 크로스 여부로 단순 추정
-    elapsed = "방금" if r.direction != "↔" else None
+    ks = list(ks)
+    since = _state_since(bars, ks)
+    ds = StochRSI._sma(ks, StochRSI.SMOOTH_D) if len(ks) >= StochRSI.SMOOTH_D else []
     return {"dir": r.direction, "col": _dir_col(r.direction),
-            "k": r.k, "d": r.d, "elapsed": elapsed, "div": None,
-            "k_series": [], "d_series": []}
+            "k": r.k, "d": r.d,
+            "elapsed": _state_elapsed(bars, ks, now_ms), "div": DivergenceDetector.detect(bars, ks),
+            "since": since[0] if since else None, "since_floor": bool(since and since[1]),
+            "k_series": ks[-40:], "d_series": ds[-40:], "recent_volumes": list(recent_volumes)}
 
 
 class MiddleDataManager:
@@ -1390,22 +1405,11 @@ class MiddleDataManager:
                     "5m":  "tf5",  "15m": "tf15",
                     "1h":  "tf1h", "4h":  "tf4h", "1d":  "tf1d",
                 }
+                now_ms = int(time.time() * 1000)
                 for tf, key in tf_key_map.items():
                     if tf in stoch:
-                        r       = stoch[tf]
-                        elapsed = _state_elapsed(bars[tf], stoch_series.get(tf, []), int(time.time() * 1000))
-                        div     = DivergenceDetector.detect(
-                                      bars[tf], stoch_series.get(tf, []))
-                        ks = stoch_series.get(tf, [])
-                        ds = StochRSI._sma(ks, StochRSI.SMOOTH_D) if len(ks) >= StochRSI.SMOOTH_D else []
-                        ind[key] = {
-                            "dir": r.direction, "col": _dir_col(r.direction),
-                            "k": r.k, "d": r.d,
-                            "elapsed": elapsed, "div": div,
-                            "k_series": ks[-40:], "d_series": ds[-40:],
-                            "recent_volumes": ([b.volume for b in bars.get("5m", [])[-21:]]
-                                               if key == "tf5" else []),
-                        }
+                        ind[key] = _stoch_tf_dict(stoch[tf], bars[tf], stoch_series.get(tf, []), now_ms,
+                                                  [b.volume for b in bars.get("5m", [])[-21:]] if key == "tf5" else [])
 
                 ind["_data_ready"] = True
                 with self._lock:
@@ -1847,23 +1851,8 @@ class MiddleDataManager:
         # StochRSI TF dict 추가 (elapsed = 방향이 실제 시작된 봉 마감부터 — 백테스트와 같은 정의, _state_elapsed)
         now_ms = int(time.time() * 1000)
         for tf_key, tf_real in tf_key_map.items():
-            r = stoch.get(tf_real)
-            if r is None:
-                d[tf_key] = {"dir": "↔", "col": _YEL, "k": 50.0, "d": 50.0,
-                             "elapsed": None, "div": None,
-                             "k_series": [], "d_series": [], "recent_volumes": []}
-            else:
-                elapsed = _state_elapsed(bars.get(tf_real, []), stoch_series.get(tf_real, []), now_ms)
-                div     = DivergenceDetector.detect(
-                              bars.get(tf_real, []), stoch_series.get(tf_real, []))
-                ks = stoch_series.get(tf_real, [])
-                ds = StochRSI._sma(ks, StochRSI.SMOOTH_D) if len(ks) >= StochRSI.SMOOTH_D else []
-                d[tf_key] = {"dir": r.direction, "col": _dir_col(r.direction),
-                             "k": r.k, "d": r.d,
-                             "elapsed": elapsed, "div": div,
-                             "k_series": ks[-40:], "d_series": ds[-40:],
-                             "recent_volumes": ([b.volume for b in bars.get(tf_real, [])[-21:]]
-                                                if tf_key == "tf5" else [])}
+            d[tf_key] = _stoch_tf_dict(stoch.get(tf_real), bars.get(tf_real, []), stoch_series.get(tf_real, []), now_ms,
+                                       [b.volume for b in bars.get(tf_real, [])[-21:]] if tf_key == "tf5" else [])
 
         return d
 
