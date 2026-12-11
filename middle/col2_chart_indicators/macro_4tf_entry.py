@@ -100,7 +100,7 @@ class SignalQualityResult:
     fresh_count: int     # 30분 이내 신선 신호 수 (0~7)
     reliability: int     # 신뢰도 % (0~85)
     agree_n:     int     # 합의 TF 수 (같은 방향)
-    agree_pct:   float   # 합의 비율 = agree_n / n_valid (0.0~1.0)
+    agree_pct:   float   # 합의 비율 = agree_n / 7 (0.0~1.0) — 점수와 같은 분모 (2026-12-08 K3)
     n_valid:     int     # 실데이터 보유 TF 수 (0~7)
     score_color: str = _YELLOW
     agree_color: str = _YELLOW
@@ -272,8 +272,9 @@ class MacroFourTFEntry:
         n_bull = sum(1 for s in r_sc if s > 0)
         n_bear = sum(1 for s in r_sc if s < 0)
         agree_n = max(n_bull, n_bear)
-        # 합의 = 같은 방향 TF 수 ÷ 데이터 있는 TF 수 (기존 ÷ 방향 있는 TF 수: 1개만 ▲ 이어도 100%·신뢰도 85%)
-        agree  = agree_n / n_valid if n_valid else 0.0
+        # 합의 = 같은 방향 TF 수 ÷ 전체 7TF — 점수(÷7)와 같은 분모, 데이터 부족 TF는 합의에 들지 않음 (2026-12-08 K3:
+        # 기존 ÷ 데이터 있는 TF 수 → 신규 상장 데이터 2개만 ▲여도 합의 100%·신뢰도 85%인데 점수는 +0.29). 화면에 '데이터 n/7' 함께 표시
+        agree  = agree_n / len(_ALL_TFS)
         norm   = max(-1.0, min(1.0, sum(w_sc) / 7.0))
 
         if n_valid == 0:   direction = DATA_SHORT

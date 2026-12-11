@@ -337,7 +337,16 @@ class _Col2Mixin:
 
     # ─── Macro & 4TF Entry 패널 갱신 ─────────────────────────
     _MACRO_LOCAL = (("1M", "1m"), ("3M", "3m"), ("5M", "5m"), ("15M", "15m"))
-    _MACRO_PEND_THR = 5.0   # 비합의 TF |K-D| ≤ 5 → '교차 대기'
+    _MACRO_PEND_THR = 5.0   # 비합의 TF |K-D| ≤ 5 이고 직전 봉보다 기준 방향으로 움직이면 '교차 대기' (2026-12-08 K2)
+
+    @staticmethod
+    def _macro_toward(diff: float, prev_diff: float | None, base: str) -> bool:
+        """비합의 TF의 K−D가 직전 마감 봉보다 기준 방향(▲ 커짐 · ▼ 작아짐)으로 움직이는지 — 직전 값 없으면 True(기존 판정).
+        2026-12-08 K2: 기존 |K−D| ≤ 5만 보고 '교차 대기' → 실데이터 3/4 남은 1개의 52.2%가 실제로는 멀어지는 중
+        (다음 3봉 안 교차: 다가가는 중 66.3% · 멀어지는 중 40.2%)."""
+        if prev_diff is None:
+            return True
+        return diff > prev_diff if base == "▲" else diff < prev_diff
 
     def _refresh_macro(self) -> None:
         """Macro & 4TF Entry 탭 갱신 — 위젯은 처음 1번만 만들고 이후 글자·색·막대만 바꾼다 (2026-11-29).
@@ -574,10 +583,12 @@ class _Col2Mixin:
                 self._draw_macro_bar(c)
                 continue
             kv, dv = td.get("k", 50.0), td.get("d", 50.0)
-            aligned = base4 is not None and tf_dir == base4
-            if aligned:
+            if base4 is None:
+                # 단기 중립 — 맞출 기준 방향이 없어 ✓·⏳·✗ 판정 없음 (2026-12-08 K2: 기존 ⏳ 표시의 89.4%가 중립에서 나옴)
+                bc, sym_, sc = DIM_TEXT, "", DIM_TEXT
+            elif tf_dir == base4:
                 bc, sym_, sc = fa.color, "✓", (POSITIVE if base4 == "▲" else NEGATIVE)
-            elif abs(kv - dv) <= self._MACRO_PEND_THR:
+            elif abs(kv - dv) <= self._MACRO_PEND_THR and self._macro_toward(kv - dv, self._mtf_prev_diff(td), base4):
                 bc, sym_, sc = YELLOW, "⏳", YELLOW
                 if cnt4 == 3:
                     pending = lbl
@@ -633,7 +644,9 @@ class _Col2Mixin:
         fr = min(7, sq.fresh_count)
         w["sq_score"].configure(text=f"{sq.score:+.2f}", fg=sq.score_color)
         w["sq_dir"].configure(text=f"  {sq.direction}", fg=sq.score_color)
-        w["sq_agree"].configure(text=f"   Agreement  {sq.agree_n}/{sq.n_valid}  {int(sq.agree_pct * 100)}%",
+        # 합의 = 전체 7TF 기준 (점수와 같은 분모) · 데이터 부족 TF가 있으면 '데이터 n/7' (2026-12-08 K3)
+        data_tx = f"  · 데이터 {sq.n_valid}/7" if sq.n_valid < 7 else ""
+        w["sq_agree"].configure(text=f"   Agreement  {sq.agree_n}/7  {int(sq.agree_pct * 100)}%{data_tx}",
                                 fg=sq.agree_color)
         w["sq_stars"].configure(text="★" * fr + "☆" * (7 - fr), fg=sq.fresh_color)   # 전 7TF (기존 5칸 — 6·7개 표시 안 됨)
         w["sq_fresh"].configure(text=f"  {sq.fresh_count} signals", fg=sq.fresh_color)

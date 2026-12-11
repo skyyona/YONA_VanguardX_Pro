@@ -5,7 +5,7 @@ tests/middle/test_macro_4tf_tab.py
  P1 위젯은 처음 1번만 만들고 값만 갱신 · 분석 패널 초기화 뒤 다시 만듦
  D1 데이터 부족(빈 dict·K 시리즈 없음)은 실제 중립과 구분 — '—'·'부족'·'데이터 부족'
  D2 하락 3/4 = 하락색 (기존 상승색)
- 경미: 합의·신뢰도 분모 = 데이터 있는 TF 수 · K−D 정확히 2 = 방향 있음(엔진·거시·4TF와 같은 경계) · 신선 별 7칸 · RANKING 탭 안내 문구
+ 경미: 합의·신뢰도 분모 = 전체 7TF(2026-12-08 K3, 점수와 같은 분모 · 데이터 부족 시 '데이터 n/7') · K−D 정확히 2 = 방향 있음(엔진·거시·4TF와 같은 경계) · 신선 별 7칸 · RANKING 탭 안내 문구
 네트워크 없음.
 """
 import itertools
@@ -101,13 +101,14 @@ def test_down_3of4_uses_down_color():
     assert MacroFourTFEntry.analyze_from_ind(ind).fourtf_align.color == LIGHT_GREEN
 
 
-def test_agreement_denominator_is_tfs_with_data():
+def test_agreement_denominator_is_all_seven_tfs():
     ind = {k: _tf(50.0, 49.0) for k in KEYS}
     ind["tf1d"] = _tf(60.0, 50.0)                                        # 1개만 방향
     sq = MacroFourTFEntry.analyze_from_ind(ind).signal_quality
     assert (sq.agree_n, sq.n_valid) == (1, 7) and sq.agree_pct == round(1 / 7, 4) and sq.reliability < 20
-    ind["tf4h"] = dict(MISSING)                                          # 데이터 부족 TF는 분모에서 제외
-    assert MacroFourTFEntry.analyze_from_ind(ind).signal_quality.n_valid == 6
+    ind["tf4h"] = dict(MISSING)                                          # 데이터 부족 TF — 데이터 수만 줄고 합의 분모는 7 그대로
+    sq = MacroFourTFEntry.analyze_from_ind(ind).signal_quality
+    assert sq.n_valid == 6 and sq.agree_pct == round(1 / 7, 4)
 
 
 def test_kd_exactly_two_counts_as_direction_everywhere():
@@ -240,3 +241,98 @@ def test_warning_sign_without_variation_selector(root, monkeypatch):
     assert "     1M  ⚠" in t and not any("\ufe0f" in x for x in t)
     src = open(pc.__file__, encoding="utf-8").read()
     assert "\ufe0f" not in src
+
+
+# ── 2026-12-08 K2: '⏳ 교차 대기' = 기준 방향 있음 + 직전 봉보다 기준 방향으로 움직임 ─────────────
+def _tf_prev(k, d, prev_k, prev_d):
+    """직전 마감 봉 K·D가 있는 TF (k_series·d_series 마지막 2개 = 직전·현재)."""
+    t = _tf(k, d)
+    t["k_series"], t["d_series"] = [prev_k, k], [prev_d, d]
+    return t
+
+
+def _stat_texts(p):
+    return {tf: c["stat"].cget("text") for tf, c in p._macro_w["cols"].items()}
+
+
+def test_pending_only_when_moving_toward_base(root, monkeypatch):
+    ind = {k: _tf(70.0, 60.0) for k in ("tf1", "tf3", "tf5")}            # 3/4 ▲
+    ind["tf15"] = _tf_prev(48.0, 51.0, 49.0, 51.0)                       # K−D −2 → −3: ▲에서 멀어지는 중
+    p, holder = _panel(root, monkeypatch, ind)
+    p._refresh_macro()
+    t = _texts(p._macro_f)
+    assert _stat_texts(p)["15m"] == " ✗" and not any("교차" in x for x in t)   # 기존: ⏳ 15M 교차 대기
+    assert "▲ 3/4" in t and "  롱 3/4 대기" in t and p._macro_w["sum_sub"].cget("text") == ""
+    holder["ind"] = dict(ind, tf15=_tf_prev(48.0, 51.0, 47.0, 51.0))    # K−D −4 → −3: ▲ 쪽으로 다가가는 중
+    p._refresh_macro()
+    t = _texts(p._macro_f)
+    assert _stat_texts(p)["15m"] == " ⏳" and "  ⏳ 15M 교차 대기" in t and "  롱 3/4 대기 — 15M 교차 중" in t
+
+
+def test_pending_toward_base_for_short(root, monkeypatch):
+    ind = {k: _tf(40.0, 50.0) for k in ("tf1", "tf3", "tf5")}            # 3/4 ▼
+    ind["tf15"] = _tf_prev(53.0, 50.0, 52.0, 50.0)                       # K−D +2 → +3: ▼에서 멀어지는 중
+    p, holder = _panel(root, monkeypatch, ind)
+    p._refresh_macro()
+    assert _stat_texts(p)["15m"] == " ✗"
+    holder["ind"] = dict(ind, tf15=_tf_prev(53.0, 50.0, 54.0, 50.0))    # K−D +4 → +3: ▼ 쪽으로 다가가는 중
+    p._refresh_macro()
+    assert _stat_texts(p)["15m"] == " ⏳" and "  숏 3/4 대기 — 15M 교차 중" in _texts(p._macro_f)
+
+
+def test_pending_without_previous_bar_keeps_rule(root, monkeypatch):
+    ind = {k: _tf(70.0, 60.0) for k in ("tf1", "tf3", "tf5")}
+    ind["tf15"] = _tf(48.0, 51.0)                                        # 직전 봉 값 없음 → 기존 판정(|K−D| ≤ 5 → ⏳)
+    p, _ = _panel(root, monkeypatch, ind)
+    p._refresh_macro()
+    assert _stat_texts(p)["15m"] == " ⏳"
+
+
+def test_neutral_short_trend_has_no_marks(root, monkeypatch):
+    ind = {"tf1": _tf(80.0, 60.0), "tf3": _tf(51.0, 50.0), "tf5": _tf(40.0, 60.0), "tf15": _tf(49.0, 52.0)}
+    p, _ = _panel(root, monkeypatch, ind)                                # ▲·↔·▼·▼ → 단기 중립 (기준 방향 없음)
+    p._refresh_macro()
+    stats = _stat_texts(p)
+    assert all(s.strip() == "" for s in stats.values())                 # 기존: ✗·⏳·✗·⏳
+    assert p._macro_w["cols"]["1m"]["dir"].cget("text") == " ▲"          # 방향은 그대로 표시
+    assert "↔ 단기 중립   ▲1 · ▼2" in _texts(p._macro_f)
+
+
+def test_macro_toward_directions():
+    f = pc._Col2Mixin._macro_toward
+    assert f(-3.0, -4.0, "▲") and not f(-3.0, -2.0, "▲") and not f(-3.0, -3.0, "▲")
+    assert f(3.0, 4.0, "▼") and not f(3.0, 2.0, "▼") and f(3.0, None, "▼")
+
+
+# ── 2026-12-08 K3: 합의·신뢰도 분모 = 점수와 같은 7 · 데이터 부족 시 '데이터 n/7' ────────────────
+def test_new_listing_agreement_uses_seven(root, monkeypatch):
+    ind = {k: dict(MISSING) for k in KEYS}
+    ind.update({k: _tf(70.0, 50.0, el="방금") for k in ("tf1", "tf3", "tf5", "tf15")})   # 상장 1.5일 미만: 단기 4개만
+    sq = MacroFourTFEntry.analyze_from_ind(ind).signal_quality
+    assert (sq.agree_n, sq.n_valid, sq.agree_pct, sq.score) == (4, 4, round(4 / 7, 4), round(4 / 7, 4))
+    assert sq.reliability == 57                                          # 기존: 합의 100% · 신뢰도 85%
+    p, _ = _panel(root, monkeypatch, ind)
+    p._refresh_macro()
+    assert "   Agreement  4/7  57%  · 데이터 4/7" in _texts(p._macro_f)
+    row = p._macro_w["sq_agree"].master
+    assert row.winfo_reqwidth() <= 681                                   # 실제 2열 폭 안
+
+
+def test_two_tfs_only_reliability_low(root, monkeypatch):
+    ind = {k: dict(MISSING) for k in KEYS}
+    ind.update({k: _tf(70.0, 50.0, el="방금") for k in ("tf1", "tf3")})  # 상장 3시간 미만
+    sq = MacroFourTFEntry.analyze_from_ind(ind).signal_quality
+    assert (sq.agree_n, sq.n_valid, sq.reliability) == (2, 2, 28)       # 기존: 2/2 100% · 85%
+
+
+def test_full_data_agreement_text_unchanged(root, monkeypatch):
+    p, _ = _panel(root, monkeypatch, {k: _tf(70.0, 50.0) for k in KEYS})
+    p._refresh_macro()
+    t = _texts(p._macro_f)
+    assert "   Agreement  7/7  100%" in t and not any("데이터 7/7" in x for x in t)
+
+
+def test_no_data_agreement_text(root, monkeypatch):
+    p, _ = _panel(root, monkeypatch, {k: dict(MISSING) for k in KEYS})
+    p._refresh_macro()
+    assert "   Agreement  0/7  0%  · 데이터 0/7" in _texts(p._macro_f)
