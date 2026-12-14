@@ -288,7 +288,7 @@ class MacroFourTFEntry:
         vss_w   = 1.0 + min(max(vss - 1.0, 0.0), 0.5) * 0.2
         reliab  = min(85, int(agree * bpr_w * vss_w * 100))
 
-        sc_col  = _POSITIVE if norm > 0 else (_NEGATIVE if norm < 0 else _YELLOW)
+        sc_col  = _POSITIVE if norm > 0.15 else (_NEGATIVE if norm <= -0.15 else _YELLOW)   # NEUTRAL = 노랑 (MACRO와 같음, C4)
         ag_col  = _POSITIVE if n_bull > n_bear else (_NEGATIVE if n_bear > n_bull else _YELLOW)
         fr_col  = _POSITIVE if fresh >= 4 else (_YELLOW if fresh >= 2 else _ORANGE)
         re_col  = _POSITIVE if reliab >= 65 else (_YELLOW if reliab >= 50 else _ORANGE)

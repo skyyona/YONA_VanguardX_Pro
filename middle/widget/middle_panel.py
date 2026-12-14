@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import json
+import logging
 import queue
 import webbrowser
 import datetime
@@ -823,6 +824,13 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # 2열(현재 탭)은 호출부 _on_data_ready._check_and_refresh 가 1번만 예약한다
         # (2026-11-23: 이 함수도 2열을 예약해 데이터 갱신마다 2번 다시 그리던 중복 삭제)
 
+    def _refresh_detail_logged(self) -> None:
+        """3열 갱신 — 오류가 나도 기록만 하고 이어지는 2열 갱신은 진행 (C3: 기존 3열 오류 1번에 2열도 멈추고 기록 없음)."""
+        try:
+            self._do_refresh_detail()
+        except Exception:
+            logging.exception("3열 갱신 오류")
+
     # ── 실데이터 갱신 완료 콜백 (DataManager 백그라운드 → 메인 스레드) ──
     def _post(self, fn, *args) -> None:
         """작업 스레드 → 화면 스레드 실행 요청 (Tk 호출 없음, 어느 스레드에서도 안전).
@@ -857,7 +865,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                 if self._app_state != "ANALYSIS":
                     return
                 # ── 3열 갱신 ──────────────────────────────────
-                self._do_refresh_detail()
+                self._refresh_detail_logged()
                 # ── 2열 갱신 (현재 선택 탭만) ─────────────────
                 tab = getattr(self, "_cur_chart_tab", "chart")
                 if tab == "chart":
@@ -893,7 +901,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                     self._on_klines_ready_col1()
                 elif state == "ANALYSIS":
                     # 헤더·3열·분봉 버튼 — 선택 종목이 STAGE2·3로만 갱신될 때(엔진 고정 중 다른 종목 보기) 옛 값이 남던 문제 (2026-12-05 C8)
-                    self._do_refresh_detail()
+                    self._refresh_detail_logged()
                     # 2열 현재 탭 갱신 (Coin Chart는 캔버스 재사용)
                     tab = getattr(self, "_cur_chart_tab", "chart")
                     if tab == "chart":

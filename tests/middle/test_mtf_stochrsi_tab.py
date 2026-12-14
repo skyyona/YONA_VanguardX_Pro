@@ -169,20 +169,22 @@ def test_panel_insufficient_data_shows_data_short(root, monkeypatch):
     assert "데이터 부족" not in _texts(p._mtf_f)
 
 
-def test_panel_divergence_tag_and_summary(root, monkeypatch):
+def test_panel_divergence_text_in_row(root, monkeypatch):
     ind = {k: _tf(70.0, 60.0) for k in KEYS}
     ind["tf5"] = _tf(25.0, 15.0, div="bull")
     p, holder = _panel(root, monkeypatch, ind)
     p._refresh_mtf()
-    t = _texts(p._mtf_f)
-    assert t.count("⚡ 상승 다이버전스") == 2                              # 5M 행 태그 + 요약
-    assert any("[5M]" in x for x in t)
-    summary = list(p._mtf_div_widgets)
+    root.update()
+    h = p._mtf_f.winfo_reqheight()
+    assert [x for x in _texts(p._mtf_f) if "다이버전스" in x] == ["⚡ 상승 다이버전스 · 가격↓ StochRSI↑ 반등 가능"]
+    holder["ind"] = {k: _tf(70.0, 60.0, div="bear") for k in KEYS}       # 7개 모두여도 높이 그대로 (기존: 요약이 탭 아래로 넘침)
     p._refresh_mtf()
-    assert p._mtf_div_widgets == summary                                 # 내용 같으면 요약 다시 만들지 않음
+    root.update()
+    assert p._mtf_f.winfo_reqheight() == h
     holder["ind"] = {k: _tf(70.0, 60.0) for k in KEYS}
     p._refresh_mtf()
-    assert "⚡ 상승 다이버전스" not in _texts(p._mtf_f) and p._mtf_div_widgets == []
+    root.update()
+    assert not [r for r in p._mtf_rows if r["div"].winfo_ismapped()]
 
 
 def test_panel_days_display_keeps_data_format(root, monkeypatch):

@@ -12,7 +12,7 @@ from tkinter import font as tkfont
 from middle.widget.constants import *
 
 # ── shared_context에서 헬퍼 함수 import (단일 정의, 중복 없음) ──
-from middle.widget.shared_context import get_ind, get_chart_bars, set_chart_symbol, m4_use_macro
+from middle.widget.shared_context import get_ind, get_chart_bars, get_last_close, set_chart_symbol, m4_use_macro
 import middle.widget.shared_context as _ctx
 
 
@@ -20,6 +20,8 @@ import middle.widget.shared_context as _ctx
 from middle.col2_chart_indicators.coin_chart import CoinChart
 from middle.col2_chart_indicators.mtf_stochrsi import StochRSI
 from middle.col2_chart_indicators.macro_4tf_entry import MacroFourTFEntry, TF_KEY, DATA_SHORT
+
+DATA_WAIT = "갱신 대기"   # 준비 전·봉 조회 멈춤 (데이터 부족 = 상장 초기 봉 수 부족과 구분, C2)
 
 
 class _Col2Mixin:
@@ -52,11 +54,22 @@ class _Col2Mixin:
         "1일봉":   "1d",
     }
 
+    # 마지막 1분 마감 봉이 이보다 오래되면 지표가 현재 값이 아님 — 정상 갱신에서는 넘지 않음 (조회 실패·차단, C2)
+    _COL2_STALE_SEC = 180
+
+    def _col2_ind(self, sym: str) -> tuple[dict, bool]:
+        """2열 표시용 (지표, 현재 값 여부) — 준비 전(3열과 같은 _data_ready)이거나 봉이 멈췄으면 ({}, False).
+        기존: 옛 봉으로 계산한 값·경과 시간을 현재 값처럼 표시. 표시 전용 — 엔진·1열·3열 입력은 바꾸지 않음."""
+        ind = get_ind(sym)
+        last = get_last_close(sym, "1m")
+        ok = ind.get("_data_ready", True) and not (last and time.time() - last / 1000 > self._COL2_STALE_SEC)
+        self._col2_current = ok
+        return (ind, True) if ok else ({}, False)
+
     def _refresh_tf_buttons(self) -> None:
         """분봉 버튼 글자(방향)·색만 바꿈 — 버튼 7개는 화면 생성 때 만든 것을 재사용 (2026-12-06 A8:
         기존 갱신마다 삭제·재생성 → 버튼을 누르는 중에 갱신되면 클릭이 사라짐)."""
-        sym = self._sel_var.get()
-        ind = get_ind(sym)
+        ind, _ = self._col2_ind(self._sel_var.get())
 
         for btn, (tf_label, tf_key) in zip(self._tf_btns, self._TF_MAP):
             tf_d   = ind.get(tf_key, {})          # KeyError 방지
@@ -126,8 +139,6 @@ class _Col2Mixin:
             for w in self._mtf_f.winfo_children():
                 w.destroy()
             self._mtf_rows = None
-            self._mtf_div_key = None
-            self._mtf_div_widgets = []
             if not sym:
                 return
             self._mtf_rows = self._build_mtf_rows()
@@ -259,11 +270,10 @@ class _Col2Mixin:
         cv.create_line(ob_x, 0, ob_x, 10, fill="#5A3A3A", width=1)
 
     def _update_mtf(self, sym: str) -> None:
-        """분봉 7행 값 갱신 (위젯 재생성 없음) + 다이버전스 요약(바뀔 때만 다시 만듦)."""
-        ind = get_ind(sym)
-        div_tfs: list[tuple[str, str]] = []
+        """분봉 7행 값 갱신 (위젯 재생성 없음) — 다이버전스 설명은 행 안에 표시 (C1)."""
+        ind, current = self._col2_ind(sym)
         now_ms = time.time() * 1000
-        for i, row in enumerate(self._mtf_rows):
+        for row in self._mtf_rows:
             tf_d = ind.get(row["key"], {})                 # KeyError 방지
             if not tf_d.get("k_series"):
                 # 봉 부족(StochRSI 최소 36봉 미만 — 예: 상장 36일 미만 1일봉)·데이터 준비 전 — 계산 불가.
@@ -275,7 +285,7 @@ class _Col2Mixin:
                 row["since"] = None
                 self._set_mtf_time(row, now_ms)
                 row["div"].pack_forget()
-                row["sig"].configure(text="데이터 부족", fg=DIM_TEXT)
+                row["sig"].configure(text=DATA_SHORT if current else DATA_WAIT, fg=DIM_TEXT)
                 row["kv"] = None
                 self._draw_mtf_bar(row)
                 continue
@@ -292,8 +302,8 @@ class _Col2Mixin:
             row["since"], row["floor"], row["sig_col"] = tf_d.get("since"), tf_d.get("since_floor", False), sig_col
             self._set_mtf_time(row, now_ms)
             if div in ("bull", "bear"):
-                div_tfs.append((self._MTF_TF_ROWS[i][0].strip(), div))
-                row["div"].configure(text="⚡ 상승 다이버전스" if div == "bull" else "⚠ 하락 다이버전스",
+                row["div"].configure(text="⚡ 상승 다이버전스 · 가격↓ StochRSI↑ 반등 가능" if div == "bull"
+                                     else "⚠ 하락 다이버전스 · 가격↑ StochRSI↓ 고점 경고",
                                      fg=POSITIVE if div == "bull" else ORANGE)
                 row["div"].pack(side="right", padx=(0, 6), after=row["time"])
             else:
@@ -301,37 +311,6 @@ class _Col2Mixin:
             row["sig"].configure(text=sig_text, fg=sig_col)
             row["kv"], row["fc"] = k, col
             self._draw_mtf_bar(row)
-
-        # ── 다이버전스 요약 (감지된 경우만, 내용이 바뀔 때만 다시 만듦) ─────
-        key = tuple(div_tfs)
-        if key == self._mtf_div_key:
-            return
-        self._mtf_div_key = key
-        for w in self._mtf_div_widgets:
-            w.destroy()
-        self._mtf_div_widgets = []
-        if not div_tfs:
-            return
-        sep = tk.Frame(self._mtf_f, bg="#2A2A2A", height=1)
-        sep.pack(fill="x", pady=(3, 0))
-        div_f = tk.Frame(self._mtf_f, bg=DARK_PANEL, pady=4)
-        div_f.pack(fill="x")
-        self._mtf_div_widgets = [sep, div_f]
-        for tf_lbl, dtype in div_tfs:
-            dr = tk.Frame(div_f, bg=DARK_PANEL)
-            dr.pack(fill="x", padx=10, pady=1)
-            if dtype == "bull":
-                tk.Label(dr, text="⚡ 상승 다이버전스", bg=DARK_PANEL, fg=POSITIVE,
-                         font=("Segoe UI", 8, "bold")).pack(side="left")
-                tk.Label(dr, text=f"  [{tf_lbl}]  가격↓ + StochRSI↑ → 반등 가능",
-                         bg=DARK_PANEL, fg=DIM_TEXT,
-                         font=("Segoe UI", 7)).pack(side="left")
-            else:
-                tk.Label(dr, text="⚠ 하락 다이버전스", bg=DARK_PANEL, fg=ORANGE,
-                         font=("Segoe UI", 8, "bold")).pack(side="left")
-                tk.Label(dr, text=f"  [{tf_lbl}]  가격↑ + StochRSI↓ → 고점 경고",
-                         bg=DARK_PANEL, fg=DIM_TEXT,
-                         font=("Segoe UI", 7)).pack(side="left")
 
         # 종합 요약 → 🎯 Macro & 4TF Entry 탭으로 이동됨
 
@@ -523,13 +502,14 @@ class _Col2Mixin:
 
     def _update_macro(self, sym: str) -> None:  # noqa: C901
         """Macro & 4TF Entry 값 갱신 (위젯 재생성 없음)."""
-        ind = get_ind(sym)
+        ind, current = self._col2_ind(sym)
+        short_tx = DATA_SHORT if current else DATA_WAIT
         result = MacroFourTFEntry.analyze_from_ind(ind, ind.get("bpr", 0.5), ind.get("vss", 1.0))
         mt, fa, sq = result.macro_trend, result.fourtf_align, result.signal_quality
         w = self._macro_w
 
         # ── Section 1: MACRO TREND + 엔진 거시 판정 ──────────────
-        w["g_val"] = (mt.score, mt.color, mt.signal)
+        w["g_val"] = (mt.score, mt.color, short_tx if mt.signal == DATA_SHORT else mt.signal)
         self._draw_macro_gauge()
         for tf, lbl in (("1h", "1H"), ("4h", "4H"), ("1d", "1D")):
             dr = mt.directions.get(tf, "↔")
@@ -538,7 +518,9 @@ class _Col2Mixin:
         es = mt.engine_score
         gate_on = m4_use_macro()
         blocked = ("롱" if es <= -1 else "숏" if es >= 1 else "") if gate_on else ""
-        if not gate_on:
+        if not current:
+            eng_tx, eng_col = f"엔진 거시 — · {DATA_WAIT}", DIM_TEXT
+        elif not gate_on:
             eng_tx, eng_col = f"엔진 거시 {es:+d}/3 · 현재 모드 미적용", DIM_TEXT
         elif blocked:
             eng_tx, eng_col = f"엔진 거시 {es:+d}/3 · {blocked} 보류", ORANGE
@@ -552,7 +534,7 @@ class _Col2Mixin:
         side  = ("롱" if base4 == "▲" else "숏") if base4 else ""
         fr4   = fa.fresh_count
         if fa.n_valid == 0:
-            w["sum_main"].configure(text=DATA_SHORT, fg=DIM_TEXT)
+            w["sum_main"].configure(text=short_tx, fg=DIM_TEXT)
             w["sum_sub"].configure(text="")
             w["sum_stars"].configure(text="")
         elif cnt4 == 4:
@@ -603,7 +585,7 @@ class _Col2Mixin:
 
         # Entry verdict — 4TF 정렬 사실만 표시 (진입 여부는 엔진 게이트 전체가 결정) · 엔진 거시가 그 방향을 보류하면 함께 표시
         if fa.n_valid == 0:
-            vi, vt, vc = "─ ", DATA_SHORT, DIM_TEXT
+            vi, vt, vc = "─ ", short_tx, DIM_TEXT
         elif cnt4 == 4:
             if blocked == side:
                 vi, vt, vc = "⏸", f"4TF {side} 정렬 4/4 — 엔진 거시 {side} 보류", ORANGE
@@ -622,7 +604,7 @@ class _Col2Mixin:
         t1 = ind.get("tf1", {})
         k1, d1 = t1.get("k", 50.0), t1.get("d", 50.0)
         if fa.directions.get("1m") == "—":
-            q_ic, q_tx, q_cl = "─", f"1M {DATA_SHORT}", DIM_TEXT
+            q_ic, q_tx, q_cl = "─", f"1M {short_tx}", DIM_TEXT
         elif cnt4 == 4:
             # 4/4 = 1M도 기준 방향(K−D ≥ 2)과 같음 — 과매도·과매수 위치로 타점 구분
             _, sig_tx, sig_col = self._mtf_signal(k1, d1, self._mtf_prev_diff(t1))
@@ -643,7 +625,7 @@ class _Col2Mixin:
         # ── Section 3: SIGNAL QUALITY ───────────────────────────
         fr = min(7, sq.fresh_count)
         w["sq_score"].configure(text=f"{sq.score:+.2f}", fg=sq.score_color)
-        w["sq_dir"].configure(text=f"  {sq.direction}", fg=sq.score_color)
+        w["sq_dir"].configure(text=f"  {short_tx if sq.direction == DATA_SHORT else sq.direction}", fg=sq.score_color)
         # 합의 = 전체 7TF 기준 (점수와 같은 분모) · 데이터 부족 TF가 있으면 '데이터 n/7' (2026-12-08 K3)
         data_tx = f"  · 데이터 {sq.n_valid}/7" if sq.n_valid < 7 else ""
         w["sq_agree"].configure(text=f"   Agreement  {sq.agree_n}/7  {int(sq.agree_pct * 100)}%{data_tx}",
@@ -663,6 +645,20 @@ class _Col2Mixin:
             return
         self._draw_chart()
 
+    def _tick_col2_current(self) -> None:
+        """1초마다 — 현재 값 여부가 바뀐 순간 분봉 버튼·보이는 탭을 다시 그림 (조회가 멈추면 갱신 콜백도 오지 않음, C2)."""
+        sym = self._sel_var.get()
+        if getattr(self, "_app_state", "IDLE") != "ANALYSIS" or not sym:
+            return
+        was = getattr(self, "_col2_current", True)
+        if self._col2_ind(sym)[1] == was:
+            return
+        self._refresh_tf_buttons()
+        if self._cur_chart_tab == "mtf":
+            self._refresh_mtf()
+        elif self._cur_chart_tab == "macro":
+            self._refresh_macro()
+
     def _chart_live_tick(self) -> None:
         """1초마다 — 분석 중이고 Coin Chart 탭이 보일 때만 다시 그려 진행 중 봉을 실시간 반영 (2026-11-23).
         차트 1회 그리기 약 3 ms (실측)."""
@@ -676,6 +672,7 @@ class _Col2Mixin:
                     and getattr(self, "_cur_chart_tab", "chart") == "mtf"
                     and self._mtf_f.winfo_ismapped()):
                 self._tick_mtf_time()   # MTF 탭 — 경과 시간 글자만 (2026-12-07 M3)
+            self._tick_col2_current()
         except tk.TclError:
             pass
         except Exception:
@@ -807,7 +804,9 @@ class _Col2Mixin:
                            font=("Consolas", 6), anchor="w")
 
         # ── 현재가 (마지막 봉 = 진행 중 봉 종가) — 선 + 오른쪽 가격 상자 ─────────
-        lcol = POSITIVE if last.is_bullish else NEGATIVE
+        # 실시간 봉이 없으면(차트 WS 연결 전·끊김) 마지막 마감 봉 종가 — 현재가가 아니므로 회색 + 제목에 표시 (C5)
+        is_live = candles[-1].get("live", True)
+        lcol = (POSITIVE if last.is_bullish else NEGATIVE) if is_live else DIM_TEXT
         cv.create_line(pl, ly, W - pr, ly, fill=lcol, width=1, dash=(2, 2))
         cv.create_rectangle(W - pr + 2, ly - 7, W - 2, ly + 7, fill=lcol, outline="")
         # 현재가 — 눈금보다 1자리 더 (봉 사이 가격 변화가 보이게)
@@ -821,6 +820,10 @@ class _Col2Mixin:
         cv.create_rectangle(0, 0, W - pr, pt - 1, fill=bg, outline="")   # 맨 위 눈금선(y=pt)·봉 고가는 남김
         cv.create_rectangle(0, H - pb + 1, W - pr, H + 1, fill=bg, outline="")   # 맨 아래 눈금선(y=H-pb)·봉 저가는 남김
 
+        shown_t = [c["t"] for c in candles[-self._CHART_BARS:] if "t" in c]
+        step_ms = self._MTF_TF_MS[dict(self._TF_MAP)[tf_label]]
+        missing = (shown_t[-1] - shown_t[0]) // step_ms + 1 - len(shown_t) if shown_t else 0   # 표시 구간의 빠진 봉 수
+        note = ("" if is_live else "  · 실시간 대기 — 마감 종가") + (f"  · 빠진 봉 {missing}개" if missing > 0 else "")
         cv.create_text(W // 2, 12,
-                       text=f"{sym}  {tf_label}",
-                       fill=DIM_TEXT, font=("Segoe UI", 8))
+                       text=f"{sym}  {tf_label}{note}",
+                       fill=ORANGE if note else DIM_TEXT, font=("Segoe UI", 8))
