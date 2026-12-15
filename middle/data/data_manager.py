@@ -727,7 +727,7 @@ class MiddleDataManager:
         → G8 절대 금지 필터(ProhibitionFilter — 엔진과 같은 함수, 2026-12-01 청산 헌터 등 금지 항목에도 ✅가 나오던 문제).
         mode·ind = 화면(3열)이 쓰는 Sort by 모드·지표. 반환 {"mode", "leverage"(모드 설정), "long"·"short": 차단 사유 또는 None, "player_long"·"player_short"}.
         엔진 모드가 아니면(Pending Listing) None.
-        G1 다이버전스·G4 ATR·G6 등급 등 다른 게이트는 판정하지 않음 — 차단 없음이 진입 보장은 아님 (설정은 읽기만)."""
+        G1 다이버전스·G5 거래량·G6 등급·G_K 5분 K(봉마다 바뀌는 진입 시점 조건)는 판정하지 않음 — 차단 없음이 진입 보장은 아님 (설정은 읽기만)."""
         if mode not in MODE_CONFIG:
             return None
         with self._lock:
@@ -756,11 +756,22 @@ class MiddleDataManager:
                                         days_listed=days, sl_used=sl_used)
             return f"{r.reason.split(' — ')[0].replace('Player Detection ', '')} (G8)" if r.blocked else None
 
+        atr = float(ind.get("atr_pct", 0.0))
+        atr_lo, atr_hi = self.engine_atr_band(mode)
+        e5, e50 = float(ind.get("e5", 0.0)), float(ind.get("e50", 0.0))
+
         def _block(is_long: bool) -> str | None:
             if is_long and cfg.direction_bias == "short_only":
                 return "숏 전용 모드"
             if not is_long and cfg.direction_bias == "long_only":
                 return "롱 전용 모드"
+            # G4·G_ema — 1시간봉 조건이라 몇 시간씩 이어짐 (2026-12-14 V1: 빠져 있어 엔진이 막는 종목에 ✅). 값이 없으면 엔진처럼 건너뜀
+            if 0 < atr < atr_lo:
+                return f"ATR {atr:.2f}% < {atr_lo:.2f}% (G4)"
+            if atr > atr_hi:
+                return f"ATR {atr:.2f}% > {atr_hi:.2f}% (G4)"
+            if cfg.macro_ema and e5 > 0 and e50 > 0 and (e5 <= e50 if is_long else e5 >= e50):
+                return f"1h EMA5 {'≤' if is_long else '≥'} EMA50 (G_ema)"
             if is_long and rsi15 < 50.0:
                 return f"15m RSI {rsi15:.1f} < 50 (G2)"
             if not is_long and rsi15 > 50.0:

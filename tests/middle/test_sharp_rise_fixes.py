@@ -310,6 +310,7 @@ def test_f_rank_outside_list_not_none(dm):
 
 def test_f_rank_in_list_and_signed_oi(dm):
     _put(dm, "S1USDT", oi_change_1h=-4.2)
+    dm._oi_svc.status["S1USDT"] = (time.time(), True)   # OI 조회 성공 (실패면 '미수신', V5)
     texts = _verdict_texts("S1USDT", [("S1USDT",)])
     assert any(t.startswith("전체 1위 · 총 ") and t.endswith("/13점") for t in texts), texts
     assert any("OI(1h) -4.2%(+0)" in t for t in texts), texts   # 수정 전: 절댓값 '+4.2%'

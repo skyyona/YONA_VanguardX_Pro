@@ -294,8 +294,8 @@ def test_engine_rows_and_leverage_on_top_and_visible(root, monkeypatch):
     root.update()
     t = _texts(p._verdict_f)
     assert "★ Newly Listed 분석" in t
-    assert any(x.startswith("변화 +40.0%  고점 대비 -16.7%") for x in t)         # 가격 예고와 같은 부호 (기존 '고점차 +20.0%')
-    assert any("OI(10분)" in x and "OI(1h)" in x for x in t)
+    assert any(x.startswith("24h 변화 +40.0%  고점 대비 -16.7%") for x in t)         # 가격 예고와 같은 부호 (기존 '고점차 +20.0%')
+    assert any("VSS 4.2" in x and "OI(1h) +2.0%" in x for x in t)                # 선정 근거가 없을 때(1열 목록 밖) 한 줄 (2026-12-14 V2)
 
 
 def test_rows_reused_when_shape_same(root, monkeypatch):

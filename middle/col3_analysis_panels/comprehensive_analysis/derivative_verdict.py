@@ -90,7 +90,8 @@ class DerivativeVerdictPanel:
             risks.append(DerivativeVerdict(
                 prefix="위험 ",
                 summary=f"롱 {long_pct:.0f}% 쏠림",
-                suffix="→ 80% 초과 시 스퀴즈 경계",
+                # 표시 %(반올림) 80 이상 = 파생 분석 탭 '롱 극단'과 같은 기준 (V5: 86%에도 '80% 초과 시')
+                suffix="→ 롱 스퀴즈 위험" if round(long_pct) >= 80 else "→ 80% 이상 시 스퀴즈 경계",
                 color=_ORANGE,
             ))
         elif long_pct < 30:

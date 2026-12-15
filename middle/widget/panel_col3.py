@@ -980,6 +980,12 @@ class _Col3Mixin:
         long_r   = self._calc_energy(ind)
         gates    = engine_gates(sym, self._sort_mode, ind)
         l_s, l_c, s_s, s_c = self._engine_status(phase, long_r, gates)
+        n1h = ind.get("_bars_1h", self._BARS_OK)
+        if n1h < 20:
+            # 1h 봉 부족(상장 직후) — 봉 몇 개·기본값(RSI 50·EMA 혼조)으로 만든 에너지 판단 보류, 엔진 차단은 그대로 (기술 요약과 같은 기준, V4)
+            hold = f"⏸ 판단 보류 (1h {n1h}봉)"
+            l_s, l_c = (l_s, l_c) if l_s.startswith("⛔") else (hold, DIM_TEXT)
+            s_s, s_c = (s_s, s_c) if s_s.startswith("⛔") else (hold, DIM_TEXT)
         atr_ok = self._atr_ok(ind)
         rdy    = deriv_ready(sym)
         if atr_ok and rdy["fr"] and rdy["ls"]:
@@ -993,20 +999,17 @@ class _Col3Mixin:
         if gates is None:
             hdr = f"엔진 판단 · {self._sort_mode}는 엔진 모드 아님 — 에너지·장 단계 참고"
         else:
-            hdr = f"엔진 판단 · {gates['mode']} 모드 기준 (방향·15m RSI·거시·금지 항목 반영, 그 외 별도)"
-        rec = self._rec_leverage(ind)
-        atr = ind.get("atr", 2.0)
-        if gates is None:
-            eng_txt, eng_col = "", DIM_TEXT
-        else:
-            lev = gates["leverage"]
-            eng_txt = f"  · 엔진 설정 {lev}배"
-            eng_col = ORANGE if lev > rec else DIM_TEXT     # 엔진이 권장보다 높은 레버리지를 씀 (F4)
-        if atr_ok:
-            lev_spec = ("lev", f"권장 레버리지 {rec}배 이하 (ATR {atr:.1f}%)", eng_txt, eng_col, rec)
+            hdr = f"엔진 판단 · {gates['mode']} 모드 기준 (방향·ATR·EMA·15m RSI·거시·금지 항목 반영, 진입 시점 조건 별도)"
+        eng_txt = "" if gates is None else f"  · 엔진 설정 {gates['leverage']}배"
+        if atr_ok and rdy["ls"]:
+            rec = self._rec_leverage(ind)
+            eng_col = ORANGE if gates is not None and gates["leverage"] > rec else DIM_TEXT   # 엔진이 권장보다 높은 레버리지를 씀 (F4)
+            lev_spec = ("lev", f"권장 레버리지 {rec}배 이하 (ATR {ind.get('atr', 2.0):.1f}%)", eng_txt, eng_col, rec)
         else:
             # ATR 계산 불가 — 'ATR 0.0%'·기본 10배를 권장처럼 표시하지 않음 (B11)
-            lev_spec = self._row(self._seg(f"권장 레버리지 보류 — ATR 데이터 부족 (1h {ind.get('_bars_1h', self._BARS_OK)}봉)",
+            # 롱숏 미수신 — 기본 50%로 계산하면 쏠림 보정이 빠져 최대 3배 높게 나옴 (V3)
+            why = "롱숏 비율 미수신" if atr_ok else f"ATR 데이터 부족 (1h {n1h}봉)"
+            lev_spec = self._row(self._seg(f"권장 레버리지 보류 — {why}",
                                            DIM_TEXT, ("Segoe UI", 8, "bold"), anchor="w"),
                                  self._seg(eng_txt, DIM_TEXT, ("Segoe UI", 8), anchor="w"), pady=(2, 3))
         return [
@@ -1105,6 +1108,11 @@ class _Col3Mixin:
             _rank = next((i + 1 for i, r in enumerate(_sorted) if r[0] == sym), None)
         return _rank
 
+    @staticmethod
+    def _oi1h_txt(sym: str, oi: float, limit: str = "") -> str:
+        """1시간 OI 변화 — 조회 실패는 0.0%가 아니라 '미수신' (파생 요약과 같은 기준, V5)."""
+        return f"{oi:+.1f}%{limit}" if deriv_ready(sym)["oi"] else "미수신"
+
     def _mode_context_specs(self, sym: str, ind: dict) -> list:  # noqa: C901
         mode = self._sort_mode
         out: list = []
@@ -1141,11 +1149,11 @@ class _Col3Mixin:
                 sc = res["scores"]
                 if rise:
                     lines = [f"숏쏠림 {res['sr']:.0f}%(+{sc['sr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
-                             f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
+                             f"OI(1h) {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
                              f"Player{'✅' if res['has_rise_tag'] else '—'}(+{sc['player']})"]
                 else:
                     lines = [f"롱쏠림 {res['lr']:.0f}%(+{sc['lr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
-                             f"OI(1h) {res['oi']:+.1f}%(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
+                             f"OI(1h) {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
                              f"Player{'✅' if res['has_decline_tag'] else '—'}(+{sc['player']})"]
                 out += self._detail_rows(lines)
         elif mode == "Volatility":
@@ -1199,11 +1207,13 @@ class _Col3Mixin:
                 if res["base_dir"] is None:
                     out.append(("label", "⚠ 일일 추세 중립 (1h·4h·1d 같은 방향 2개 미만) — 목록 제외, 단기일치·1m진입·일일강도·추세쏠림 0점",
                                 ORANGE, ("Segoe UI", 8), 10, (0, 1)))
+                else:     # 중립이면 이 세 항목은 위 안내대로 0점 — 줄 생략 (주의·위험 줄이 화면 밖으로 밀리지 않게, V2)
+                    out += self._detail_rows([
+                        f"단기일치 {sc['align']}/4(+{sc['align']})  1m진입{'✅' if sc['entry'] else '—'}(+{sc['entry']})  "
+                        f"일일강도 {sc['macro']}/2(+{sc['macro']})"])
                 out += self._detail_rows([
-                    f"단기일치 {sc['align']}/4(+{sc['align']})  1m진입{'✅' if sc['entry'] else '—'}(+{sc['entry']})  "
-                    f"일일강도 {sc['macro']}/2(+{sc['macro']})",
                     f"거래량Top10{'✅' if sc['volume'] else '—'}(+{sc['volume']}, rank {res['vol_rank']})  "
-                    f"OI 1h {res['oi']:+.1f}%{'✅' if sc['oi'] else '—'}(+{sc['oi']})  "
+                    f"OI 1h {self._oi1h_txt(sym, res['oi'])}{'✅' if sc['oi'] else '—'}(+{sc['oi']})  "
                     f"추세쏠림{'✅' if sc['balance'] else '—'}(+{sc['balance']})",
                 ])
                 # 엔진 4TF 모드 기본 조건 (G4 ATR 범위 · G_K 5분 K) — 점수 아님, 배정 전 확인용 (다른 진입 조건은 별도)
@@ -1240,7 +1250,7 @@ class _Col3Mixin:
                 out.append(self._ctx_head("⚠ Newly Listed 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
             elif not res["qualified"]:
                 out.append(self._ctx_head(
-                    f"⚠ Newly Listed 자격 미달 (VSS {res['vss']:.2f}<1.2 & OI 1h {res['oi']:+.1f}%<3%) — 참고용 분석", ORANGE))
+                    f"⚠ Newly Listed 자격 미달 (VSS {res['vss']:.2f}<1.2 & OI 1h {self._oi1h_txt(sym, res['oi'], '<3%')}) — 참고용 분석", ORANGE))
             else:
                 _rank = list(self._nl_rows).index(sym) + 1   # 1열 표시 순위
                 out.append(self._row(self._seg("🎯 Newly Listed 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
@@ -1249,7 +1259,7 @@ class _Col3Mixin:
                                                ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
                 sc = res["scores"]
                 out += self._detail_rows([
-                    f"Volume Surge VSS {res['vss']:.2f}(+{sc['surge']})  OI 1h Momentum {res['oi']:+.1f}%(+{sc['oi']})",
+                    f"Volume Surge VSS {res['vss']:.2f}(+{sc['surge']})  OI 1h Momentum {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})",
                     f"Price Velocity 24h {res['chg']:+.2f}%(+{sc['velocity']})  FR 숏 쏠림 {res['fr']:+.3f}%(+{sc['funding']})",
                 ])
         elif mode == "Pending Listing":
@@ -1306,6 +1316,8 @@ class _Col3Mixin:
         gates = engine_gates(sym, self._sort_mode, ind)
         if gates is not None:
             return gates["leverage"], "엔진"
+        if not (self._atr_ok(ind) and deriv_ready(sym)["ls"]):
+            return 1, "기준"                      # 권장 레버리지 보류 중 — 1배 기준 비용 (V3)
         return self._rec_leverage(ind), "권장"
 
     # ── Newly Listed 생애주기 (상장 일수가 있는 종목 — Sort by가 Newly Listed일 때만) ──
@@ -1325,18 +1337,16 @@ class _Col3Mixin:
         specs = [
             ("sep", "#333333", 10, (4, 2)),
             self._row(self._seg("★ Newly Listed 분석", ACCENT_BLUE, ("Segoe UI", 8, "bold")),
+                      self._seg(f"  {_lc_lbl}", _lc_col, ("Segoe UI", 8, "bold")),
+                      self._seg(f"  → {_lc_strat}", ACCENT_BLUE, ("Segoe UI", 8)),
                       self._seg(f" D+{_nl_days} ", NEW_FG, ("Segoe UI", 7, "bold"), "right", bg=NEW_BG, padx=0),
                       pady=(0, 2)),
         ]
-        for pfx, txt, col2 in (
-            ("단계", _lc_lbl,                                                    _lc_col),
-            ("24h",  f"변화 {_pchg:+.1f}%  고점 대비 {_dd:+.1f}%",               DIM_TEXT),
-            ("거래", f"VSS {ind.get('vss', 1.0):.1f}  OI(10분) {ind.get('oi_change', 0.0):+.1f}%"
-                     f"  OI(1h) {ind.get('oi_change_1h', 0.0):+.1f}%",           DIM_TEXT),
-            ("전략", _lc_strat,                                                   ACCENT_BLUE),
-        ):
-            specs.append(self._row(self._seg(pfx, DIM_TEXT, ("Segoe UI", 8, "bold"), width=4, anchor="w"),
-                                   self._seg(txt, col2, ("Segoe UI", 8), anchor="w"), pady=1))
+        # 24h 변화·VSS·OI(1h)는 위 선정 근거 줄과 같은 값 — 근거 줄이 없을 때(대상 아님·자격 미달)만 한 줄로 (V2: 전략 줄이 화면 밖으로 잘림)
+        _nl_row = self._nl_rows.get(sym)
+        if _nl_row is None or not self._calc_newlist_score(sym, _nl_row)["qualified"]:
+            specs += self._detail_rows([f"24h 변화 {_pchg:+.1f}%  고점 대비 {_dd:+.1f}%  VSS {ind.get('vss', 1.0):.1f}"
+                                        f"  OI(1h) {self._oi1h_txt(sym, ind.get('oi_change_1h', 0.0))}"])
         return specs
 
     # ─── 에너지 계산 (3열 공용 — EnergyBalance 단일 정의) ─────────
