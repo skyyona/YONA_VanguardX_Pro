@@ -4,6 +4,7 @@ middle/widget/panel_col3.py
 """
 from __future__ import annotations
 import math
+import time
 from datetime import datetime
 import tkinter as tk
 from middle.widget.constants import *
@@ -12,7 +13,7 @@ from middle.widget.constants import *
 from middle.widget.shared_context import (bars_ready, fr_ready, get_ind, _live_ranking, get_ticker_info, get_player,
                                          get_listing_days, get_forecast, forecast_enabled, get_row,
                                          engine_gates, funding_interval_hours, listing_age_hours, ind_ready,
-                                         deriv_ready)
+                                         deriv_ready, get_last_close)
 import middle.widget.shared_context as _ctx
 from middle.col3_analysis_panels.derivative_analysis.open_interest import OpenInterestPanel
 from middle.col3_analysis_panels.derivative_analysis.funding_rate import FundingRatePanel
@@ -187,6 +188,12 @@ class _Col3Mixin:
             self._render_rows(self._ind_f, [("label", "⚠ 데이터 준비 중 — 상세 갱신 후 지표 표시", ORANGE,
                                              ("Segoe UI", 8, "bold"), 8, (4, 2))], "_ind_pool")
             return
+        stale = self._ind_stale_min(sym)
+        if stale is not None:
+            # 봉 조회 멈춤(REST 실패·WS 끊김) — 옛 봉으로 계산한 값을 현재 값처럼 쓰지 않음 (2열 '갱신 대기'와 같은 기준, T1)
+            self._render_rows(self._ind_f, [("label", f"⏸ 갱신 대기 — 마지막 1분봉 {stale}분 전 마감 · 지표 표시 보류", ORANGE,
+                                             ("Segoe UI", 8, "bold"), 8, (4, 2))], "_ind_pool")
+            return
         specs = self._listing_specs(sym, ind)
 
         # 4개 지표 — 1h(RSI·BPR·ATR%)는 1h 봉 15개 미만이면 계산 불가(기본값) → '데이터 부족'
@@ -219,8 +226,16 @@ class _Col3Mixin:
                                self._seg("  |  ", DIM_TEXT, ("Segoe UI", 8)),
                                self._seg(f"💧 {_vwap_val or '—'}", vwap_col, ("Segoe UI", 8, "bold"), anchor="w"),
                                padx=6, pady=(2, 0)))
-        specs.append(("label", "패턴 = 마지막 마감 5분봉 · VWAP = 5분봉 최근 79개(약 6.6시간)", DIM_TEXT, ("Consolas", 7), 8, (0, 4)))
+        specs.append(("label", "패턴 = 마지막 마감 5분봉 · VWAP = 5분봉 최근 79개(약 6.6시간) · 이탈률 = 마지막 마감 5분봉 종가 기준",
+                      DIM_TEXT, ("Consolas", 7), 8, (0, 4)))
         self._render_rows(self._ind_f, specs, "_ind_pool")
+
+    def _ind_stale_min(self, sym: str) -> int | None:
+        """마지막 1분 마감 봉이 2열 기준(_COL2_STALE_SEC)보다 오래됐으면 경과 분, 아니면 None (봉 없음 = 상장 직후 → None).
+        3열 표시 전용 — 엔진·1열·2열 입력은 바꾸지 않음 (T1)."""
+        last = get_last_close(sym, "1m")
+        age = time.time() - last / 1000 if last else 0.0
+        return int(age // 60) if age > self._COL2_STALE_SEC else None
 
     def _atr_ok(self, ind: dict) -> bool:
         """ATR%가 실제 값인지 — 1h 봉 15개 이상·ATR 계산됨 (기술 분석 탭 ATR 줄·종합분석 권장 레버리지·예상폭·4TF 기본 조건 공용)."""
@@ -293,7 +308,8 @@ class _Col3Mixin:
                 return [("label", f"엔진 4TF ATR 범위 {lo:.2f}~{hi:.2f}% — ATR 데이터 부족 (엔진 G4 건너뜀)",
                          DIM_TEXT, font, 10, (0, 1))]
             ok = lo <= atr <= hi
-            return [("label", f"엔진 4TF ATR 범위 {lo:.2f}~{hi:.2f}% · ATR {atr:.2f}% {'✅' if ok else '❌'}",
+            d = 4 if not ok and f"{atr:.2f}" in (f"{lo:.2f}", f"{hi:.2f}") else 2   # 반올림으로 '1.85 < 1.85'처럼 보이지 않게
+            return [("label", f"엔진 4TF ATR 범위 {lo:.{d}f}~{hi:.{d}f}% · ATR {atr:.{d}f}% {'✅' if ok else '❌'}",
                      POSITIVE if ok else ORANGE, font, 10, (0, 1))]
         if mode == "Newly Listed":
             shown = self._nl_rows.get(sym) if hasattr(self, "_nl_rows") else None
@@ -322,6 +338,10 @@ class _Col3Mixin:
             self._render_rows(self._ema_f, [("label", "EMA Trend (1h) — 데이터 준비 중", DIM_TEXT,
                                              ("Segoe UI", 9, "bold"), 8, (0, 2))], "_ema_pool")
             return
+        if self._ind_stale_min(sym) is not None:
+            self._render_rows(self._ema_f, [("label", "EMA Trend (1h) — 갱신 대기", DIM_TEXT,
+                                             ("Segoe UI", 9, "bold"), 8, (0, 2))], "_ema_pool")
+            return
         n1h = ind.get("_bars_1h", self._BARS_OK)
         align = ind.get("align", "—")
         if n1h < 20:
@@ -333,11 +353,13 @@ class _Col3Mixin:
             head_col = POSITIVE if align == "정배열" else (NEGATIVE if align == "역배열" else YELLOW)
         e5, e10, e20, e50 = (ind.get(k, 0.0) for k in ("e5", "e10", "e20", "e50"))
         e50_txt = self._ema_fmt(e50) if n1h >= 50 else "부족(50봉)"
+        # 20봉 미만이면 EMAAlignment가 네 값을 모두 마지막 1h 종가로 둠 — 계산값처럼 보이지 않게 (T2)
+        vals = (f"EMA5 {self._ema_fmt(e5)} · EMA10 {self._ema_fmt(e10)} · EMA20 {self._ema_fmt(e20)} · EMA50 {e50_txt}"
+                if n1h >= 20 else "EMA 값 계산 전 — EMA5·10·20은 1h 20봉, EMA50은 50봉부터")
         specs = [
             self._row(self._seg("EMA Trend (1h)", DIM_TEXT, ("Segoe UI", 9, "bold")),
                       self._seg(head, head_col, ("Segoe UI", 9, "bold")), padx=8, pady=(0, 2)),
-            ("label", f"EMA5 {self._ema_fmt(e5)} · EMA10 {self._ema_fmt(e10)} · EMA20 {self._ema_fmt(e20)}"
-                      f" · EMA50 {e50_txt}", DARK_TEXT, ("Consolas", 8), 8, (0, 2)),
+            ("label", vals, DARK_TEXT if n1h >= 20 else DIM_TEXT, ("Consolas", 8), 8, (0, 2)),
         ]
         specs += self._engine_ref_specs(sym, ind, e5, e50, n1h)
         self._render_rows(self._ema_f, specs, "_ema_pool")
@@ -362,8 +384,10 @@ class _Col3Mixin:
             else:
                 res, ema_col = "EMA5 = EMA50 → 롱·숏 모두 차단", ORANGE
             ema_txt = f"엔진 G_ema (EMA5 vs EMA50, {mode}): {res}"
-            if n1h < 50:
-                ema_txt += " · EMA50 부족 → 엔진은 현재가로 비교"
+            if n1h < 20:
+                ema_txt += " · 20봉 미만 → 둘 다 마지막 1h 종가"
+            elif n1h < 50:
+                ema_txt += " · EMA50 부족 → 마지막 1h 종가와 비교"
         rsi_txt = (f"15m RSI {gates['rsi15']:.1f} (G2 롱 ≥50·숏 ≤50)" if gates.get("rsi15_ready")
                    else "15m RSI 데이터 부족 → 엔진 50 (G2 양쪽 통과)")
         vm = gates.get("volume_mult")

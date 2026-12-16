@@ -94,6 +94,9 @@ class _DM:
     def listing_age_hours(self, sym):
         return self.hours
 
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (T1)
+
 
 GATES = {"mode": "Sharp rise", "leverage": 10, "long": None, "short": None, "rsi15": 56.2, "rsi15_ready": True,
          "macro_ema": True, "volume_mult": 1.5}
