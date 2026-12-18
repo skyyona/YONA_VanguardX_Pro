@@ -165,9 +165,9 @@ def test_energy_combined_msg_counts_whale_sell(monkeypatch, root):
     p._refresh_energy()
     texts = [t for t, _ in _labels(p._energy_f)]
     assert "🐋 고래 매도" in texts and "💰 FR+ 과열" in texts
-    assert "거래량 급증 + 매도 체결 우세 — 강한 매도 압력" in texts       # 문구 = TagDetector 단일 정의 (2026-12-01 H5 규칙 일치)
+    assert "거래량 급증 + 1시간봉 종가 저점권(BPR) — 강한 매도 압력" in texts   # 문구 = TagDetector 단일 정의 (2026-12-16 P4)
     assert "  숏 우세" in texts and "  주의" in texts
-    assert "복수 하락 플레이어 동시 활동\n→ 숏 에너지 복합 확인" in texts   # 엔진 진입 권장 없음 (2026-12-01 P1)
+    assert "복수 하락 플레이어 동시 활동  → 숏 에너지 복합 확인" in texts   # 엔진 진입 권장 없음 (2026-12-01 P1) · 한 줄 (2026-12-16 P3)
 
 
 # ── E: 종합분석 파생 판정 줄 — 에너지 패널과 같은 Player 판정 ──────────────────

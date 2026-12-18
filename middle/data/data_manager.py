@@ -321,7 +321,7 @@ class MiddleDataManager:
         self._tradfi_syms:     set[str]                   = set()   # TradFi 계약 심볼 (exchangeInfo, onboard와 함께 갱신)
         self._newly_syms:      set[str]                   = set()   # 추가 갱신 대상 신규 상장(30일 이내·TradFi 제외) — STAGE 실행마다 갱신
         self._spread_hist:     dict[str, deque]           = {}   # symbol → 최근 스프레드(%) 표본
-        self._deriv_cache:     dict[str, tuple]           = {}   # symbol → (fr, oi, ls, oi_1h, 조회 시각) 마지막 REST 값 — WS 봉 마감 재계산용
+        self._deriv_cache:     dict[str, tuple]           = {}   # symbol → (fr, oi, ls, oi_1h, 롱숏 수신 시각, 펀딩비 수신 시각) — WS 봉 마감 재계산용
         # 정산 펀딩비 재사용 — 값은 정산 시각에만 바뀌므로 다음 정산 전 재조회 생략 (fundingRate 500회/5분/IP 한도)
         self._fr_cache:        dict[str, FundingRateData] = {}   # symbol → 마지막으로 받은 정산 펀딩비
         self._fr_window:       dict[str, tuple[int, int]] = {}   # symbol → (마지막 정산 시각, 다음 정산 시각) ms
@@ -1283,9 +1283,13 @@ class MiddleDataManager:
                         ind = merged
                     _apply_liq(ind)
                     # 선택 종목의 WS 봉 마감 재계산(_on_kline_closed → _compute_detail)이 클릭 때 받은 롱숏·FR로
-                    # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 둘 다 받았으면 재계산 입력도 최신으로.
-                    if ls and fr and sym in self._deriv_cache:
-                        self._deriv_cache[sym] = (fr, oi if self._oi_ok(sym) else None, ls, oi_1h, now_s)
+                    # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 받은 항목마다 재계산 입력도 최신으로
+                    # (P1: 기존 롱숏·FR 둘 다 받아야 갱신 → 하나만 받으면 클릭 때 값·수신 시각으로 되돌아감). OI는 이 회차 값 (ind와 같음)
+                    d = self._deriv_cache.get(sym)
+                    if d is not None:
+                        o_fr, _, o_ls, _, o_ls_ts, o_fr_ts = d
+                        self._deriv_cache[sym] = (fr or o_fr, oi if self._oi_ok(sym) else None, ls or o_ls, oi_1h,
+                                                  now_s if ls else o_ls_ts, now_s if fr else o_fr_ts)
                     self._ind_cache[sym] = ind
             except Exception:
                 pass
@@ -1660,7 +1664,7 @@ class MiddleDataManager:
             deriv_ts = time.time()   # 파생 데이터 조회 시각 — WS 봉 마감 재계산도 이 시각 기준 (재계산 시각 아님)
 
             with self._lock:
-                self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, deriv_ts)
+                self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, deriv_ts, deriv_ts)
                 # 단조 가드 — WS로 이미 반영된 더 최신 봉을 REST 응답(마감 직후 이전 봉까지)으로 되돌리지 않음
                 cached = self._ohlcv_cache.get(symbol, {})
                 for tf in _DETAIL_TFS:
@@ -1678,12 +1682,13 @@ class MiddleDataManager:
                 self._last_refresh_error_time = time.time()
             logging.warning("middle detail %s: %s", symbol, e)
             return
-        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, bars_ok)
+        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok)
 
     def _compute_detail(self, symbol: str, bars: dict, fr, oi, ls, oi_1h: float = 0.0,
-                        deriv_ts: float = 0.0, bars_ok: bool = True) -> None:
+                        ls_ts: float = 0.0, fr_ts: float = 0.0, bars_ok: bool = True) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
-        oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · deriv_ts: 파생 데이터 조회 시각.
+        oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · ls_ts·fr_ts: 롱숏·FR 수신 시각
+        (STAGE2가 한 항목만 받으면 그 항목만 새 시각, P1).
         롱숏·FR·OI 조회 실패(None)면 값은 기존대로 50%·0%·0%, 롱숏·FR 성공 시각은 0 → 채점 보류.
         엔진은 실패한 값을 쓰는 G8 금지 항목의 진입을 보류한다 (_player_keys None·_g8_missing)."""
         try:
@@ -1738,7 +1743,7 @@ class MiddleDataManager:
                 # 롱숏 조회 실패(ls 없음)면 None — 기본값 50%로 만든 키(청산 헌터 등 누락)로 엔진 G8을 통과시키지 않고
                 # 'Player 판정 데이터 미준비'로 진입 보류 (2026-12-01 P3)
                 player_keys=list(det.keys) if ls else None,
-                ls_ts=deriv_ts if ls else 0.0, fr_ts=deriv_ts if fr else 0.0,
+                ls_ts=ls_ts if ls else 0.0, fr_ts=fr_ts if fr else 0.0,
                 atr_ready=len(b1h) >= _ATR_MIN_BARS,
             )
 

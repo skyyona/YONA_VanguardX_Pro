@@ -248,7 +248,7 @@ def test_b_stage2_and_detail_store_1h(dm):
     assert (ind["oi_change"], ind["oi_change_1h"]) == (1.25, 6.5)
     assert "oi_change_1h" in dm_mod._STAGE2_FIELDS               # STAGE3 병합이 되돌리지 않음
     src = inspect.getsource(MiddleDataManager._refresh_detail)
-    assert "oi, oi_1h = self._oi_svc.fetch_changes(symbol)" in src and "(fr, oi, ls, oi_1h, deriv_ts)" in src
+    assert "oi, oi_1h = self._oi_svc.fetch_changes(symbol)" in src and "(fr, oi, ls, oi_1h, deriv_ts, deriv_ts)" in src
     assert '"oi_change_1h": oi_1h' in inspect.getsource(MiddleDataManager._build_ind_dict)
 
 

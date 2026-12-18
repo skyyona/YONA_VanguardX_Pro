@@ -175,7 +175,7 @@ def test_panel_engine_g8_line_and_no_entry_advice(monkeypatch, root, flags):
     p._refresh_energy()
     t = _texts(p._energy_f)
     assert "⛔ 엔진 롱·숏 금지 · '청산 헌터' 감지 (G8) · 24h Ticker" in t
-    assert "롱 스퀴즈 + 청산 헌터\n→ 이중 하락 신호" in t
+    assert "롱 스퀴즈 + 청산 헌터  → 이중 하락 신호" in t                  # 화면은 한 줄 (2026-12-16 P3)
     assert not any("진입" in x and "엔진" in x and "금지" not in x for x in t)    # 엔진 진입 권장 문구 없음
     # 종합분석 엔진 판단 — 숏 ✅ 대신 G8 차단 (수정 전: 에너지·장 단계만으로 ✅ 가능)
     gates = _ctx.engine_gates("HUSDT", "24h Ticker", _ctx.get_ind("HUSDT"))

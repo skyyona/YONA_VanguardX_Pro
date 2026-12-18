@@ -623,6 +623,13 @@ class _Col3Mixin:
     def _render_verdict_rows(self, specs: list) -> None:
         self._render_rows(self._verdict_f, specs, "_vd_pool")
 
+    @staticmethod
+    def _fit_wrap(e) -> None:
+        """라벨 줄바꿈 폭 = 실제 너비 (글자 영역 = 너비 − 테두리·안쪽 여백)."""
+        w = max(e.width - 2 * (int(e.widget.cget("bd")) + int(e.widget.cget("padx"))) - 2, 1)
+        if int(e.widget.cget("wraplength")) != w:
+            e.widget.configure(wraplength=w)
+
     def _render_rows(self, f: tk.Frame, specs: list, pool_attr: str) -> None:
         """줄 목록(spec)을 프레임에 그림 — 같은 모양의 줄은 위젯 재사용(글자·색·막대만 갱신), 모양이 바뀐 지점부터 다시 만듦.
         3열 종합분석(_vd_pool)·기술 분석(_ind_pool·_ema_pool)·Player Detection(_energy_pool)·파생 분석(_deriv_pool) 공용 (2026-11-29·30·12-01·02)."""
@@ -715,8 +722,9 @@ class _Col3Mixin:
                 tk.Label(hdr, text="  🎯 가산", bg="#1A1A1A", fg=ACCENT_BLUE,
                          font=("Segoe UI", 7, "bold")).pack(side="left")
             l_act = tk.Label(w, text=action, bg="#1A1A1A", fg=DIM_TEXT, font=("Segoe UI", 8), anchor="w",
-                             wraplength=240, justify="left")
+                             wraplength=520, justify="left")
             l_act.pack(fill="x", padx=6, pady=(0, 4))
+            l_act.bind("<Configure>", self._fit_wrap)   # 3열 너비 따라 줄바꿈 — 넓으면 한 줄, 좁으면 잘리지 않고 줄바꿈 (P3)
             entry = [shape, w, [l_name, l_dir, l_pct, l_act], cv, (pct / 100.0, col)]
             cv.bind("<Configure>", lambda e, en=entry: self._draw_tag_bar(en))
             return entry
@@ -724,8 +732,9 @@ class _Col3Mixin:
             # 복수 플레이어 통합 메시지 상자
             _, text, fg = spec
             w = tk.Label(f, text=text, bg="#161B2E", fg=fg, font=("Segoe UI", 8, "bold"),
-                         wraplength=200, justify="center", pady=5)
+                         wraplength=520, justify="center", pady=3)
             w.pack(fill="x", padx=8, pady=(0, 2))
+            w.bind("<Configure>", self._fit_wrap)
             return [shape, w, [w]]
         if kind == "split":
             # 에너지 균형 분할 바 — 롱 % · 막대 · 숏 % · 우세 차이
@@ -1395,6 +1404,12 @@ class _Col3Mixin:
                 ("label", "⚠ 데이터 준비 중 — 상세 갱신 후 Player 판정·에너지 균형 표시",
                  ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2))], "_energy_pool")
             return
+        stale = self._ind_stale_min(sym)
+        if stale is not None:
+            # 봉 조회 멈춤 — 옛 봉으로 만든 에너지·판정을 현재 값처럼 쓰지 않음 (기술 분석 T1과 같은 기준, P2)
+            self._render_rows(self._energy_f, [("label", f"⏸ 갱신 대기 — 마지막 1분봉 {stale}분 전 마감 · 판정 표시 보류",
+                                                ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2))], "_energy_pool")
+            return
         specs: list = []
 
         # Player Detection — 1열 행 배경·Sharp 점수와 같은 결과 (data_manager.get_player 단일 정의)
@@ -1475,7 +1490,7 @@ class _Col3Mixin:
                 cmb_msg, cmb_col = self._player_combined_msg(_det.keys)
                 if cmb_msg:
                     specs.append(("sep", "#333333", 8, (6, 2)))
-                    specs.append(("msg", cmb_msg, cmb_col))
+                    specs.append(("msg", cmb_msg.replace("\n", "  "), cmb_col))   # 한 줄 (P3)
 
         self._render_rows(self._energy_f, specs, "_energy_pool")
 
@@ -1510,7 +1525,7 @@ class _Col3Mixin:
         if {"FOMO 극단", "FR+ 과열"} <= ks:
             return "FOMO + 펀딩비 과열 이중 경고\n→ 상승 말기 과열", ORANGE
         if {"FR-", "세력 매집"} <= ks:
-            return "펀딩비 반전 + 세력 매집\n→ 이중 상승 신호", POSITIVE
+            return "음수 펀딩비 + 세력 매집\n→ 이중 상승 신호", POSITIVE
         if {"롱 스퀴즈", "청산 헌터"} <= ks:
             return "롱 스퀴즈 + 청산 헌터\n→ 이중 하락 신호", NEGATIVE
         if up >= 2:

@@ -26,7 +26,7 @@ _MIXED = ("상승·하락 플레이어 혼재\n→ 방향 신호 상충", ORANGE
     (["세력 매집", "고래 매수"],
      ("세력 + 대형 자금 동시 매집\n→ 강한 상승 신호", POSITIVE)),
     (["FR-", "세력 매집"],
-     ("펀딩비 반전 + 세력 매집\n→ 이중 상승 신호", POSITIVE)),
+     ("음수 펀딩비 + 세력 매집\n→ 이중 상승 신호", POSITIVE)),
     (["세력 분산", "청산 헌터"],
      ("세력 이탈 + 청산 헌터 동시 활동\n→ 강한 하락 압력", NEGATIVE)),
     (["FOMO 극단", "FR+ 과열"],
@@ -67,7 +67,7 @@ def test_energy_panel_uses_full_keys_beyond_display_top4(monkeypatch):
         p._energy_f, p._sel_var, p._sort_mode = tk.Frame(root), tk.StringVar(root, "CUTUSDT"), "24h Ticker"
         p._refresh_energy()
         texts = [w.cget("text") for w in p._energy_f.winfo_children() if isinstance(w, tk.Label)]
-        assert _MIXED[0] in texts
+        assert _MIXED[0].replace("\n", "  ") in texts      # 화면은 한 줄 (2026-12-16 P3)
         assert not any("FOMO + 펀딩비 과열" in t for t in texts)
     finally:
         root.destroy()
