@@ -24,9 +24,9 @@ class OpenInterestPanel:
     def analyze(cls, oi_change_pct: float) -> OpenInterestAnalysis:
         """OI 변화율 → OpenInterestAnalysis 변환."""
         # 방향
-        if oi_change_pct > 5:
+        if oi_change_pct >= 5:        # 아래 등급과 같은 경계 (기존 > 5: 5.0%가 '보합'인데 등급은 '미증')
             direction = "유입↑"
-        elif oi_change_pct < -5:
+        elif oi_change_pct <= -5:
             direction = "이탈↓"
         else:
             direction = "보합"

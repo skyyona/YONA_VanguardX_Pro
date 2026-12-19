@@ -412,19 +412,43 @@ class _Col3Mixin:
         rdy   = deriv_ready(sym)                       # 항목별 실제 값 여부 (조회 실패·미수신 기본값 구분, D1)
         gates = engine_gates(sym, self._sort_mode, ind)
         specs: list = []
+        stale = self._ind_stale_min(sym)
+        # 청산 추정(ATR·FR·롱숏) 보류 사유 — 없으면 "" (D1 봉 멈춤 · D2 ATR 0으로 만든 1.00% 등을 추정값처럼 표시하지 않음)
+        if stale is not None:
+            liq_hold = "봉 갱신 대기"
+            # FR·OI·롱숏은 봉과 따로 조회하고 항목별 수신 시각을 확인하므로 그대로 표시 — 봉으로 계산하는 값만 보류
+            specs.append(("wrap", f"⏸ 갱신 대기 — 마지막 1분봉 {stale}분 전 마감 · 청산 추정 보류", ORANGE,
+                          ("Segoe UI", 8, "bold"), 10, (4, 0)))
+        elif not (rdy["fr"] and rdy["ls"]):
+            liq_hold = "·".join(k for k, ok in (("롱숏", rdy["ls"]), ("펀딩비", rdy["fr"])) if not ok) + " 미수신"   # 실패한 항목만
+        elif not self._atr_ok(ind):
+            liq_hold = f"ATR 데이터 부족 (1h {ind.get('_bars_1h', 0)}봉, 15봉부터)"
+        else:
+            liq_hold = ""
         # ── 엔진 G8 파생 금지 항목 (청산 근접·펀딩비) — 엔진과 같은 판정 (D2) ──
         if gates:
             for side, key in (("롱", "deriv_long"), ("숏", "deriv_short")):
                 if gates.get(key):
-                    specs.append(("label", f"⛔ 엔진 {side} 금지 · {gates[key]} · {gates['mode']}", NEGATIVE,
+                    why = self._deriv_gate_reason(gates[key], rdy["fr"], liq_hold)
+                    specs.append(("wrap", f"⛔ 엔진 {side} 금지 · {why} · {gates['mode']}", NEGATIVE,
                                   ("Segoe UI", 8, "bold"), 10, (4, 0)))
-        specs += self._deriv_fr_specs(sym, ind, rdy["fr"])
-        specs += self._deriv_oi_specs(sym, ind, rdy["oi"])
+        specs += self._deriv_fr_specs(sym, ind, rdy["fr"], gates)
+        specs += self._deriv_oi_specs(sym, ind, rdy["oi"], stale is not None)
         specs.append(("sep", "#2A2A2A", 8, (3, 0)))
-        specs += self._deriv_ls_specs(sym, ind, rdy["ls"])
+        specs += self._deriv_ls_specs(sym, ind, rdy["ls"], stale is not None)
         specs.append(("sep", "#2A2A2A", 8, (3, 0)))
-        specs += self._deriv_liq_specs(ind, gates, rdy["fr"] and rdy["ls"])
+        specs += self._deriv_liq_specs(ind, gates, liq_hold)
         self._render_rows(self._deriv_f, specs, "_deriv_pool")
+
+    @staticmethod
+    def _deriv_gate_reason(reason: str, fr_ready: bool, liq_hold: str) -> str:
+        """엔진 G8 금지 사유 글자 — 판정(막힘)은 엔진과 같은 결과 그대로, 화면이 보류·미수신으로 표시하는 값의 숫자만 뺀다
+        (D4 — 기존: '미수신' 위에 옛 FR 숫자, 펀딩비를 다시 받은 뒤에도 '조회 실패')."""
+        if reason.startswith("펀딩비 조회 실패"):
+            return "펀딩비 다시 받음, 다음 1분봉에 재판정 (G8)" if fr_ready else reason
+        if reason.startswith("FR "):
+            return reason if fr_ready else "펀딩비 과열 — 마지막 수신 값 기준 (G8)"
+        return f"청산 근접 — {liq_hold}, 거리 표시 보류 (G8)" if liq_hold else reason
 
     @staticmethod
     def _grade_col(grade: str) -> str:
@@ -444,18 +468,19 @@ class _Col3Mixin:
         res = self._calc_newlist_score(sym, row) if row is not None else None
         if res is None:
             return "🎯 Newly 대상 아님", DIM_TEXT, False
-        if not res["ready"]:
+        if not res["ready"] or self._ind_stale_min(sym) is not None:      # 봉 멈춤 — VSS(봉) 기준 채점 보류 (D1)
             return "🎯 Newly 채점 보류", DIM_TEXT, False
         if not res["qualified"]:
             return "🎯 Newly 자격 미달", DIM_TEXT, False
         s = res["scores"][item]
         txt = (f"🎯 FR 숏 쏠림(≤−0.05%) {s}/2점" if item == "funding"
-               else f"🎯 OI 1h {res['oi']:+.1f}% {s}/3점")
+               else f"🎯 OI 1h {self._oi1h_txt(sym, res['oi'])} {s}/3점")
         return txt, (ACCENT_BLUE if s > 0 else DIM_TEXT), True
 
     # ── ① 펀딩비 (FR) ─────────────────────────────────────────
-    def _deriv_fr_specs(self, sym: str, ind: dict, ready: bool) -> list:
-        head = self._seg("FR", DIM_TEXT, ("Segoe UI", 8, "bold"), width=3, anchor="w")
+    def _deriv_fr_specs(self, sym: str, ind: dict, ready: bool, gates: dict | None) -> list:
+        # 마지막 정산 값 (엔진 G8·백테스트와 같은 값) — 바이낸스 화면의 '다음 정산 예상'과 다름 (D6)
+        head = self._seg("FR 정산", DIM_TEXT, ("Segoe UI", 8, "bold"), anchor="w")
         badge, badge_col = "", DIM_TEXT
         if self._sort_mode == "Newly Listed":
             badge, badge_col, _ = self._newly_badge(sym, "funding")    # 채점 못 하면 상태(대상 아님·보류·미달)를 여기 한 번
@@ -465,18 +490,19 @@ class _Col3Mixin:
                     self._row(self._seg("  펀딩비 미수신 — 0%로 표시하지 않음", ORANGE, ("Segoe UI", 7), anchor="w"),
                               badge_seg, padx=8, pady=0)]
         fr = ind.get("funding_rate", 0.0)
-        lev, src = self._cost_leverage(sym, ind)
+        lev, src = self._cost_leverage(sym, ind, gates)
         h = funding_interval_hours(sym)
         fra = FundingRatePanel.from_rate(fr, lev, h)
         # 숫자·지불 문구·게이지 같은 색 (Player 'FR-' 라이트 그린·'FR+ 과열' 주황과 같은 계열, D5 — 기존 숫자 빨강·게이지 초록)
-        col = ORANGE if fr > 0.05 else (LIGHT_GREEN if fr < -0.05 else ACCENT_BLUE)
+        col = (ORANGE if fr > 0 else LIGHT_GREEN) if fra.grade[:2] in ("압박", "과열") else ACCENT_BLUE   # 등급과 같은 판정
+        fr_txt = f"{fr:+.3f}%" if fr == 0 or abs(fr) >= 0.0005 else "0.001% 미만"                # 기존 '-0.000%'
         # 지불 방향 — 부호 그대로 (FR > 0 롱이 지불·숏이 수취, D4 — 기존 0.05 기준 '롱 비용/숏 비용/중립', 종합분석은 0.03 기준)
         payer = "롱 지불" if fr > 0 else ("숏 지불" if fr < 0 else "지불 없음")
         g = FundingRatePanel.GAUGE_MAX
         return [
-            self._row(head, self._seg(f"{fr:+.3f}%", col, ("Consolas", 9, "bold"), padx=(3, 0)),
+            self._row(head, self._seg(fr_txt, col, ("Consolas", 9, "bold"), padx=(3, 0)),
                       self._seg(f"  {payer}", col, ("Segoe UI", 8)),
-                      self._seg(f"{src} {lev}배·{h}h 정산 하루 {fra.daily_cost_pct:.2f}%", DIM_TEXT,
+                      self._seg(f"{src} {lev}배·{h}h 하루 {fra.daily_cost_pct:.2f}%", DIM_TEXT,
                                 ("Segoe UI", 7), "right"), padx=8, pady=(5, 1)),
             self._row(self._seg(f"  {fra.grade}", self._grade_col(fra.grade), ("Segoe UI", 7), anchor="w"),
                       badge_seg, padx=8, pady=0),
@@ -484,17 +510,17 @@ class _Col3Mixin:
         ]
 
     # ── ② OI 10분 변화 ────────────────────────────────────────
-    def _deriv_oi_specs(self, sym: str, ind: dict, ready: bool) -> list:
+    def _deriv_oi_specs(self, sym: str, ind: dict, ready: bool, stale: bool) -> list:
         head = self._seg("OI 10분", DIM_TEXT, ("Segoe UI", 8, "bold"), anchor="w")   # 기간 표기 (옆 배지는 1시간, D4)
         badge, badge_col = "", DIM_TEXT
         if self._sort_mode == "4TF Optimization":
             _res4b = self._calc_4tf_score(sym)
-            if not _res4b["ready"]:
+            if not _res4b["ready"] or stale:                        # 추세(봉) 기준 채점 — 봉 멈춤이면 보류 (D1)
                 badge = "🎯 4TF 채점 보류"                              # D3 — 기존: 채점 보류에도 ✅+1
             else:
                 # T6: 점수 함수 결과 그대로 — 점수 기준은 1시간 OI(위 수치는 10분 OI)
                 _oi_ok = _res4b["scores"]["oi"] == 1
-                badge = f"🎯 OI 1h {_res4b['oi']:+.1f}% {'✅+1' if _oi_ok else '—0'}"
+                badge = f"🎯 OI 1h {self._oi1h_txt(sym, _res4b['oi'])} {'✅+1' if _oi_ok else '—0'}"
                 badge_col = ACCENT_BLUE if _oi_ok else DIM_TEXT
         elif self._sort_mode == "Newly Listed":
             _txt, _col, _ok = self._newly_badge(sym, "oi")
@@ -505,20 +531,21 @@ class _Col3Mixin:
             return [self._row(head, self._seg("미수신", DIM_TEXT, ("Consolas", 9, "bold"), padx=(3, 0)), padx=8, pady=(2, 1)),
                     self._row(self._seg("  OI 조회 실패·이력 부족 — 0%로 표시하지 않음", ORANGE, ("Segoe UI", 7), anchor="w"),
                               badge_seg, padx=8, pady=0)]
-        oi = ind.get("oi_change", 0.0)
+        oi = round(ind.get("oi_change", 0.0), 1) + 0.0   # 표시 값으로 판정 (4.96 → '5.0%'인데 '보합' 방지) · + 0.0: '-0.0%' 방지
         oia = OpenInterestPanel.analyze(oi)
         col = POSITIVE if oia.direction == "유입↑" else (NEGATIVE if oia.direction == "이탈↓" else ACCENT_BLUE)
         g = OpenInterestPanel.GAUGE_MAX
         return [
             self._row(head, self._seg(f"{oi:+.1f}%", col, ("Consolas", 9, "bold"), padx=(3, 0)),
-                      self._seg(f"  {oia.direction}", col, ("Segoe UI", 8)), padx=8, pady=(2, 1)),
+                      self._seg("" if oia.direction == "보합" else f"  {oia.direction}", col, ("Segoe UI", 8)),   # '보합'은 아래 등급 줄에
+                      padx=8, pady=(2, 1)),
             self._row(self._seg(f"  {oia.grade}", self._grade_col(oia.grade), ("Segoe UI", 7), anchor="w"),
                       badge_seg, padx=8, pady=0),
             ("cgauge", max(-1.0, min(1.0, oi / g)), col, abs(oi) > g),
         ]
 
     # ── ③ 롱/숏 비율 ─────────────────────────────────────────
-    def _deriv_ls_specs(self, sym: str, ind: dict, ready: bool) -> list:
+    def _deriv_ls_specs(self, sym: str, ind: dict, ready: bool, stale: bool) -> list:
         if not ready:
             return [self._row(self._seg("롱숏 미수신", DIM_TEXT, ("Segoe UI", 8, "bold")), padx=8, pady=(4, 1)),
                     ("label", "  롱숏 비율 미수신 — 50%로 표시하지 않음", ORANGE, ("Segoe UI", 7), 8, 0)]
@@ -529,7 +556,7 @@ class _Col3Mixin:
         l_col = ORANGE if lsa.extreme == "long" else POSITIVE
         s_col = ORANGE if lsa.extreme == "short" else NEGATIVE
         badge, badge_col = "", DIM_TEXT
-        if self._sort_mode == "4TF Optimization" and self._calc_4tf_score(sym)["ready"]:
+        if self._sort_mode == "4TF Optimization" and not stale and self._calc_4tf_score(sym)["ready"]:
             # T6: 점수 함수 결과 그대로 (추세쏠림: 상승 롱>60 / 하락 롱<40) — 채점 보류는 OI 줄에 한 번 (D3)
             _bal_ok = self._calc_4tf_score(sym)["scores"]["balance"] == 1
             badge = f"🎯 추세쏠림 {'✅+1' if _bal_ok else '—0'}"
@@ -549,7 +576,7 @@ class _Col3Mixin:
         ]
 
     # ── ④ 청산 근접도 (추정) ─────────────────────────────────
-    def _deriv_liq_specs(self, ind: dict, gates: dict | None, ready: bool) -> list:
+    def _deriv_liq_specs(self, ind: dict, gates: dict | None, hold: str) -> list:
         """ATR·FR·롱숏으로 추정한 청산 거리 — 엔진 G8 청산 근접 금지(common_liq)와 같은 값·같은 기준(liq_safe)으로 표시 (D2).
         기존: 1.0% 미만만 ⚠, 양쪽 거리 차이 0.3만 보는 '근접!' — 엔진이 막는 거리(예 2.40% < 3.20%)도 경고 없음."""
         max_d = LiquidationProximityPanel.GAUGE_MAX_PCT
@@ -563,8 +590,8 @@ class _Col3Mixin:
                            self._seg(basis, basis_col, ("Segoe UI", 7, "bold"), "right"), padx=8, pady=(4, 0)),
                  ("label", "  ATR·FR·롱숏 기반 추정 거리 — 레버리지 미반영 (엔진 G8과 같은 값)", DIM_TEXT,
                   ("Segoe UI", 7), 8, (0, 2))]
-        if not ready:
-            specs.append(("label", "  롱숏·펀딩비 미수신 — 추정 보류", ORANGE, ("Segoe UI", 7), 8, 0))
+        if hold:
+            specs.append(("label", f"  {hold} — 추정 보류", ORANGE, ("Segoe UI", 7), 8, 0))
             return specs
         for name, name_col, sign, val in (("↓ 롱", NEGATIVE, "-", ind.get("liq_long_pct", -2.0)),
                                           ("↑ 숏", POSITIVE, "+", ind.get("liq_short_pct", 2.0))):
@@ -572,7 +599,7 @@ class _Col3Mixin:
             blocked = bool(gates and gates["common_liq"] and d < gates["liq_safe"])   # ProhibitionFilter와 같은 비교
             # 추정 범위 0.5~5.0% 끝값은 '이하·이상' (기존: 5% 넘는 값도 '+5.0%')
             txt = f"{sign}{d:.2f}%" + (" 이상" if d >= max_d else " 이하" if d <= 0.5 else "") + (" ⚠" if blocked else "")
-            specs.append(("liq", name, name_col, min(d / max_d, 1.0), NEGATIVE if blocked else "#1A2A1A",
+            specs.append(("liq", name, name_col, min(d / max_d, 1.0), NEGATIVE if blocked else ACCENT_BLUE,   # 기존 #1A2A1A: 대비 1.01:1로 안 보임 (D5)
                           txt, NEGATIVE if blocked else DIM_TEXT))
         return specs
 
@@ -606,8 +633,8 @@ class _Col3Mixin:
         kind = spec[0]
         if kind == "row":
             return ("row", spec[1], spec[2], tuple((s[2], s[3], tuple(sorted(s[4].items()))) for s in spec[3]))
-        if kind == "label":
-            return ("label", spec[3], spec[4], spec[5])
+        if kind in ("label", "wrap"):
+            return (kind, spec[3], spec[4], spec[5])
         if kind == "sep":
             return spec
         if kind == "bar":
@@ -660,10 +687,13 @@ class _Col3Mixin:
             w = tk.Frame(f, bg=col, height=1)
             w.pack(fill="x", padx=padx, pady=pady)
             return [shape, w, []]
-        if kind == "label":
+        if kind in ("label", "wrap"):
             _, text, fg, font, padx, pady = spec
             w = tk.Label(f, text=text, bg=DARK_PANEL, fg=fg, font=font, anchor="w")
             w.pack(fill="x", padx=padx, pady=pady)
+            if kind == "wrap":                           # 좁은 3열에서 잘리지 않고 줄바꿈
+                w.configure(justify="left")
+                w.bind("<Configure>", self._fit_wrap)
             return [shape, w, [w]]
         if kind == "row":
             _, padx, pady, segs = spec
@@ -800,7 +830,7 @@ class _Col3Mixin:
 
     def _update_verdict_row(self, entry: list, spec: tuple) -> None:
         kind = spec[0]
-        if kind == "label":
+        if kind in ("label", "wrap"):
             entry[2][0].configure(text=spec[1], fg=spec[2])
         elif kind == "row":
             for lb, seg in zip(entry[2], spec[3]):
@@ -1143,8 +1173,11 @@ class _Col3Mixin:
 
     @staticmethod
     def _oi1h_txt(sym: str, oi: float, limit: str = "") -> str:
-        """1시간 OI 변화 — 조회 실패는 0.0%가 아니라 '미수신' (파생 요약과 같은 기준, V5)."""
-        return f"{oi:+.1f}%{limit}" if deriv_ready(sym)["oi"] else "미수신"
+        """1시간 OI 변화 — 조회 실패는 0.0%가 아니라 '미수신' (파생 요약과 같은 기준, V5), 이력 1시간 미만은 '이력 부족' (D3)."""
+        rdy = deriv_ready(sym)
+        if not rdy["oi"]:
+            return "미수신"
+        return f"{round(oi, 1) + 0.0:+.1f}%{limit}" if rdy.get("oi_1h", True) else "이력 부족"   # + 0.0: '-0.0%' 방지
 
     def _mode_context_specs(self, sym: str, ind: dict) -> list:  # noqa: C901
         mode = self._sort_mode
@@ -1344,9 +1377,9 @@ class _Col3Mixin:
                           self._seg(f"  {suffix}", col, ("Segoe UI", 8, "bold"), anchor="w"), pady=1)
                 for prefix, mid, suffix, col in lines]
 
-    def _cost_leverage(self, sym: str, ind: dict) -> tuple[int, str]:
+    def _cost_leverage(self, sym: str, ind: dict, gates: dict | None = None) -> tuple[int, str]:
         """펀딩비 하루 비용 계산 레버리지 — Sort by와 같은 엔진 모드의 설정 레버리지(실제 사용), 엔진 모드가 아니면 권장 레버리지."""
-        gates = engine_gates(sym, self._sort_mode, ind)
+        gates = gates or engine_gates(sym, self._sort_mode, ind)   # 파생분석 탭은 이미 구한 판정 전달 (중복 계산 제거)
         if gates is not None:
             return gates["leverage"], "엔진"
         if not (self._atr_ok(ind) and deriv_ready(sym)["ls"]):

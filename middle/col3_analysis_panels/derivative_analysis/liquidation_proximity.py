@@ -5,7 +5,7 @@ _refresh_deriv() 섹션 ④ 청산 근접도 시각화에 필요한 분석값 �
 
 공개 API 제약사항:
   Binance 강제청산 주문 조회(/fapi/v1/forceOrders)는 API 키 필요.
-  → 공개 OHLCV Low/High + 펀딩비 기반 추정 방식으로 대체 구현.
+  → ATR%(1h) + 펀딩비 + 롱숏 비율 기반 추정 방식으로 대체 구현.
 
 추정 방식:
   - ATR% = 평균 실제 변동 폭

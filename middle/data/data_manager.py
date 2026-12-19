@@ -795,14 +795,16 @@ class MiddleDataManager:
         """3열 파생 분석 항목별 실제 값 여부 (2026-12-02 D1 — 기존: 기본값·조회 실패 값을 측정값처럼 표시).
         공통: 봉 지표가 들어온 갱신 대상 종목(bars_ready). FR·롱숏: 조회 성공 시각(_fr_ts·_ls_ts)이 _DERIV_FRESH_SEC 이내
         (ind_ready와 같은 기준). OI: 마지막 OI 조회가 _DERIV_FRESH_SEC 이내이고 이력 3개 이상으로 계산된 경우
-        (조회 실패·이력 부족은 0.0을 반환해 값으로 구분 불가 — OpenInterestFetcher.status)."""
+        (조회 실패·이력 부족은 0.0을 반환해 값으로 구분 불가 — OpenInterestFetcher.status).
+        oi_1h: 같은 조회에서 1시간 값(이력 13개)까지 실제로 계산된 경우 (2026-12-18 D3)."""
         ok = self.bars_ready(symbol)
         ind = self._ind_cache.get(symbol) or {}
         now = time.time()
         oi_ts, oi_ok = getattr(self._oi_svc, "status", {}).get(symbol, (0.0, False))
+        oi = ok and oi_ok and now - oi_ts <= _DERIV_FRESH_SEC
         return {"fr": ok and now - ind.get("_fr_ts", 0.0) <= _DERIV_FRESH_SEC,
                 "ls": ok and now - ind.get("_ls_ts", 0.0) <= _DERIV_FRESH_SEC,
-                "oi": ok and oi_ok and now - oi_ts <= _DERIV_FRESH_SEC}
+                "oi": oi, "oi_1h": oi and getattr(self._oi_svc, "ok_1h", {}).get(symbol, True)}
 
     def funding_interval_hours(self, symbol: str) -> int:
         """펀딩비 정산 간격(시간) — fundingInfo(간격이 조정된 종목만 포함)에 있으면 그 값, 없으면 바이낸스 기본 8시간.

@@ -134,11 +134,11 @@ def test_d1_oi_fetch_status():
 
 def test_d1_deriv_ready(monkeypatch):
     m = _dm(monkeypatch, {"AUSDT": dict(_BASE)}, oi_ok=False)
-    assert m.deriv_ready("AUSDT") == {"fr": True, "ls": True, "oi": False}
+    assert m.deriv_ready("AUSDT") == {"fr": True, "ls": True, "oi": False, "oi_1h": False}
     m._oi_svc.status["AUSDT"] = (time.time() - 200, True)                           # 180초 초과 — 옛 값
     assert m.deriv_ready("AUSDT")["oi"] is False
     m._ind_cache["AUSDT"]["_data_ready"] = False
-    assert m.deriv_ready("AUSDT") == {"fr": False, "ls": False, "oi": False}
+    assert m.deriv_ready("AUSDT") == {"fr": False, "ls": False, "oi": False, "oi_1h": False}
 
 
 # ── D2 ──────────────────────────────────────────────────────────
