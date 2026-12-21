@@ -147,6 +147,7 @@ def _dm(monkeypatch, ind: dict, ready: bool = True) -> MiddleDataManager:
     m._vol_rank = {s: i + 1 for i, s in enumerate(ind)}
     m._engine_sym = m._last_detail_sym = ""
     m._lock, m._ohlcv_cache, m._fr_hours, m._forecast = threading.Lock(), {}, {}, {}
+    m._oi_svc = None                                                      # OI 조회 없음 (미수신 항목 이름은 롱숏·펀딩비만, S2)
     monkeypatch.setattr(_ctx, "_data_mgr", m)
     return m
 

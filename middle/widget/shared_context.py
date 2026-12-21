@@ -143,6 +143,14 @@ def pin_engine_symbol(symbol: str) -> None:
         _data_mgr.set_engine_symbol(symbol)
 
 
+def set_assigned_symbol(symbol: str) -> None:
+    """하단에 배정한 종목("" = 해제) 지표·봉 갱신 유지 — data_manager.set_assigned_symbol 단일 정의 (F1).
+    매니저가 없거나 이 기능이 없는 매니저(기존 테스트용 가짜 매니저)면 아무것도 하지 않음."""
+    fn = getattr(_data_mgr, "set_assigned_symbol", None)
+    if fn is not None:
+        fn(symbol)
+
+
 def get_last_close(symbol: str, tf: str) -> int:
     """캐시된 마지막 마감 봉 close_time(ms) — 엔진 봉 마감 반영 확인용. 없으면 0."""
     if _data_mgr is not None:

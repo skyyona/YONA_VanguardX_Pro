@@ -278,6 +278,9 @@ class _VerdictDM:
     """3열 종합 분석이 읽는 조회만 — AUSDT·BUSDT 24h 행 (실시간 순위 A 1위·B 2위)."""
     _forecaster = Forecaster(None)
 
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (S1)
+
     def __init__(self):
         self.rows = [_row("AUSDT", chg="  +9.00%"), _row("BUSDT", chg="  +5.00%")]
         self._tkr_map = {r[0]: SymbolTicker(r[0], 1.0, 0.0, 1.0, 1.0, 1.0, 1.0) for r in self.rows}

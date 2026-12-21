@@ -797,11 +797,17 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
 
     # ── _do_refresh_immediate() — 클릭 즉시 처리 (헤더 + 2열 차트) ────────
     def _do_refresh_immediate(self) -> None:
-        """클릭 직후 즉각 표시: 심볼 헤더 + TF 버튼 + 2열(차트/MTF/Macro).
+        """클릭 직후 즉각 표시: 심볼 헤더 + TF 버튼 + 3열 현재 탭 + 2열(차트/MTF/Macro).
         캐시 기반으로 즉시 렌더링 — 정확한 지표는 _do_refresh_detail()에서 처리.
+        3열은 준비된 종목이면 캐시 값, 아니면 '데이터 준비 중' (F5 — 기존: 상세 조회가 끝날 때까지 '1열에서 클릭' 안내가 남음)
         """
         self._refresh_header()
         self._refresh_tf_buttons()
+        if self._app_state == "ANALYSIS":
+            try:
+                self._refresh_mid_visible()
+            except Exception:
+                logging.exception("3열 갱신 오류")   # 3열 오류가 2열 표시를 막지 않게 (C3과 같음)
         if self._cur_chart_tab == "chart":
             self.after(10, self._refresh_chart)
         elif self._cur_chart_tab == "mtf":

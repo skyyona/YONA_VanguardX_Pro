@@ -32,6 +32,8 @@ class TechnicalVerdictPanel:
         ema_align:   str,    # "정배열" | "역배열" | "혼조"
     ) -> TechnicalVerdict:
         """RSI·BPR·EMA 조합 → 종합분석 기술 요약 라인."""
+        # 판정도 기술 분석 탭 표시 값(RSI 소수 1자리·BPR 2자리) 기준 — 같은 화면에서 '0.65 균형'과 '65% 매수 압박'이 갈리지 않게 (F4)
+        rsi_1h, bpr = round(rsi_1h, 1), round(bpr, 2)
         summary = f"RSI {rsi_1h:.0f}·BPR {bpr * 100:.0f}%·EMA {ema_align}"   # BPR 반올림 (기술 분석 탭과 같음, 기존 버림)
 
         if ema_align == "정배열":

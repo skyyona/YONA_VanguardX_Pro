@@ -68,7 +68,7 @@ def _dm(monkeypatch, ind: dict, ready: bool = True, oi_ok: bool = True) -> Middl
     m._ind_cache = {s: dict(v, _data_ready=v.get("_data_ready", True), _ls_ts=ts, _fr_ts=ts) for s, v in ind.items()}
     m._tkr_map, m._onboard_map, m._ranking_rows = {}, {}, []
     m._vol_rank = {s: i + 1 for i, s in enumerate(ind)}
-    m._engine_sym = m._last_detail_sym = ""
+    m._engine_sym = m._assigned_sym = m._last_detail_sym = ""
     m._lock, m._ohlcv_cache, m._fr_hours, m._forecast = threading.Lock(), {}, {}, {}
     m._oi_svc = _OI()
     m._oi_svc.status = {s: (time.time(), oi_ok) for s in ind}

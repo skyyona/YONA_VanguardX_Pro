@@ -72,6 +72,9 @@ def test_v1_engine_gates_match_m4entry_atr_and_ema(monkeypatch):
 
 # ── 패널 ──────────────────────────────────────────────────────
 class _DM:
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (S1)
+
     def __init__(self):
         self.gates, self.rdy = None, {"fr": True, "ls": True, "oi": True}
 

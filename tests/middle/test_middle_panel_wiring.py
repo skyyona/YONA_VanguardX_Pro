@@ -48,6 +48,9 @@ class _Popup:
 class _DM:
     """MiddleDataManager 대역 — 패널이 쓰는 조회·요청 메서드만."""
 
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (S1)
+
     def __init__(self, ind=None, rows=None, fail=False):
         self.ind, self.rows, self.fail = ind or {}, rows or [], fail
         self.requested: list[str] = []

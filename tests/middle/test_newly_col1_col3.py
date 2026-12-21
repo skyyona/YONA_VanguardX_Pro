@@ -34,6 +34,9 @@ _IND = {
 class _DM:
     """Newly Listed 행·지표만 공급 — N1~N3은 거래량 상위 200(get_ranking_rows) 밖."""
 
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (S1)
+
     def get_newlisted_rows(self):
         return list(_NL_ROWS)
 

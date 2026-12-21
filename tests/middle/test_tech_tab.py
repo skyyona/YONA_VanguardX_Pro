@@ -205,7 +205,10 @@ def test_indicators_not_ready_and_short_history(root, monkeypatch):
     monkeypatch.setattr(col3, "ind_ready", lambda s: False)       # 봉 지표는 있어도 롱숏·펀딩비 미수신 → 채점 보류 (B-m8)
     holder["ind"] = _ind()
     p._refresh_indicators()
-    assert "🎯 Sharp rise VSS 점수 — 채점 보류 (갱신 대상 밖·롱숏·펀딩비 미수신)" in _texts(p._ind_f)
+    monkeypatch.setattr(col3, "bars_ready", lambda s: True)
+    monkeypatch.setattr(col3, "deriv_ready", lambda s: {"fr": False, "ls": True, "oi": True, "oi_1h": True})
+    p._refresh_indicators()
+    assert "🎯 Sharp rise VSS 점수 — 채점 보류 (펀딩비 미수신)" in _texts(p._ind_f)      # 실패한 항목만 (2026-12-19 S2)
 
 
 @pytest.mark.parametrize("hours, days, expect", [

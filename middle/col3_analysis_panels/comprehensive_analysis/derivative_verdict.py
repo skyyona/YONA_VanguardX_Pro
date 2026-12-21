@@ -35,7 +35,7 @@ class DerivativeVerdictPanel:
     @staticmethod
     def analyze(
         oi_change_pct:  float | None,  # None = OI 미수신 (조회 실패·이력 부족)
-        player_tags:    list | None,   # PlayerTag 리스트 · None = 롱숏·펀딩비 미수신 (Player 판정 보류)
+        player_tags:    list | None,   # PlayerTag 리스트 · None = 롱숏·펀딩비 미수신·봉 멈춤 (Player 판정 보류)
         fr_pct:         float | None = 0.0,    # 펀딩비 % · None = 미수신 (주의 줄 없음)
         long_pct:       float | None = 50.0,   # 롱 계좌 비율 % · None = 미수신 (위험 줄 없음)
         leverage:       int   = 10,    # 하루 펀딩비 계산 레버리지 (엔진 모드 설정 — 없으면 권장)
@@ -46,6 +46,8 @@ class DerivativeVerdictPanel:
 
         # ① 파생 요약 라인
         # 10분 OI 변화 — Sharp·4TF·Newly 'OI(1h)'와 구분 · 미수신은 0%로 표시하지 않음 (B11)
+        if oi_change_pct is not None:
+            oi_change_pct = round(oi_change_pct, 1) + 0.0   # 표시 값으로 판정 · + 0.0: '-0.0%' 방지 (파생 분석 탭과 같은 기준, S4)
         oi_txt   = "OI(10분) 미수신" if oi_change_pct is None else f"OI(10분) {oi_change_pct:+.1f}%"
         # 태그 이름 전체 (기존 앞 두 단어 절단 — '🐋 고래 매도'가 '🐋 고래'로 잘려 매수·매도 구분 불가, 2026-12-01 H6)
         # 줄 길이 때문에 강도순 2개까지, 나머지는 '외 N'
@@ -55,9 +57,9 @@ class DerivativeVerdictPanel:
         )
         if oi_change_pct is None:
             oi_suffix, oi_col = "→ OI 수신 후 판단", _ORANGE
-        elif oi_change_pct > 5:
+        elif oi_change_pct >= 5:
             oi_suffix, oi_col = "→ 자금 유입·상승 압력", _POSITIVE
-        elif oi_change_pct < -5:
+        elif oi_change_pct <= -5:
             oi_suffix, oi_col = "→ 자금 유출·하락 압력", _NEGATIVE
         else:
             oi_suffix, oi_col = "→ 자금 변동 확인", _ACCENT_BLUE

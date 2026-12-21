@@ -29,6 +29,7 @@ from middle.col3_analysis_panels.comprehensive_analysis.recommended_leverage imp
 from middle.col3_analysis_panels.player_detection.energy_balance import EnergyBalance
 from middle.analysis.newlisted_lifecycle import lifecycle_summary
 from middle.analysis.tag_detector import TagDetector
+from middle.analysis.number_text import digits_vs
 from middle.col1_ranking.ranking.sharp_rise_scorer import SharpRiseScorer
 from middle.col1_ranking.ranking.sharp_decline_scorer import SharpDeclineScorer
 from middle.analysis.trend import trend_text
@@ -169,6 +170,7 @@ class _Col3Mixin:
         if self._shared_sym is None:
             return
         new_val = self._shared_sym.get() or None
+        _ctx.set_assigned_symbol(new_val or "")   # 배정 종목 지표·봉 갱신 유지 (F1)
         if self._assigned_sym != new_val:
             self._assigned_sym = new_val
             # 헤더·Assign 버튼은 분석 중(종목 선택 상태)일 때만 — RANKING·IDLE에서 그리면 [Clear]·STOP 전 종목의 헤더·버튼이
@@ -242,6 +244,17 @@ class _Col3Mixin:
         return (ind.get("_bars_1h", self._BARS_OK) >= 15 and ind.get("_atr_ready", True)
                 and ind.get("atr", 0.0) > 0)
 
+    @staticmethod
+    def _hold_why(sym: str) -> str:
+        """롱숏·펀딩비가 필요한 채점·판정의 보류 사유 — 실패한 항목만 (S2·S3: 하나만 실패해도 '롱숏·펀딩비 미수신',
+        종합분석은 수신 실패에도 '갱신 대상 밖·데이터 준비 중')."""
+        if bars_ready(sym):
+            rdy = deriv_ready(sym)
+            miss = "·".join(name for key, name in (("ls", "롱숏"), ("fr", "펀딩비")) if not rdy[key])
+            if miss:
+                return f"{miss} 미수신"
+        return "갱신 대상 밖·데이터 준비 중"
+
     def _listing_specs(self, sym: str, ind: dict) -> list:
         """신규 상장 분석 신뢰도 안내 — 상장 36일 미만만 (1일봉 StochRSI 최소 36봉).
         기존: 30일 초과 분기에 상한이 없어 BTC(상장 2,622일)에도 'Recent — 1D 데이터 제한적' 3줄 ·
@@ -287,7 +300,7 @@ class _Col3Mixin:
         mode, font = self._sort_mode, ("Segoe UI", 7, "bold")
         if mode in ("Sharp rise", "Sharp decline"):
             if not ind_ready(sym):     # 1열 스코어러·종합분석·Player 가산점과 같은 채점 준비 기준 (B-m8, 기존 bars_ready)
-                return [("label", f"🎯 {mode} VSS 점수 — 채점 보류 (갱신 대상 밖·롱숏·펀딩비 미수신)", DIM_TEXT, font, 10, (0, 1))]
+                return [("label", f"🎯 {mode} VSS 점수 — 채점 보류 ({self._hold_why(sym)})", DIM_TEXT, font, 10, (0, 1))]
             raw = ind.get("vss", 1.0)
             s = 2 if raw > 1.5 else 1 if raw > 1.2 else 0      # sharp_rise·decline_scorer와 같은 기준
             return [("label", f"🎯 {mode} VSS 점수 +{s}/2 (1.2 초과 +1 · 1.5 초과 +2)",
@@ -317,7 +330,8 @@ class _Col3Mixin:
                 return [("label", "🎯 Newly Listed 대상 아님 — Volume Surge 점수 없음", DIM_TEXT, font, 10, (0, 1))]
             res = self._calc_newlist_score(sym, shown)
             if not res["ready"]:
-                return [("label", "🎯 Newly Listed Volume Surge — 채점 보류 (데이터 준비 중)", DIM_TEXT, font, 10, (0, 1))]
+                why = "펀딩비 미수신" if bars_ready(sym) else "데이터 준비 중"      # Newly 채점은 롱숏을 쓰지 않음 (S3)
+                return [("label", f"🎯 Newly Listed Volume Surge — 채점 보류 ({why})", DIM_TEXT, font, 10, (0, 1))]
             s = res["scores"]["surge"]
             return [("label", f"🎯 Newly Listed Volume Surge +{s}점", ACCENT_BLUE if s > 0 else DIM_TEXT, font, 10, (0, 1))]
         return []
@@ -420,7 +434,7 @@ class _Col3Mixin:
             specs.append(("wrap", f"⏸ 갱신 대기 — 마지막 1분봉 {stale}분 전 마감 · 청산 추정 보류", ORANGE,
                           ("Segoe UI", 8, "bold"), 10, (4, 0)))
         elif not (rdy["fr"] and rdy["ls"]):
-            liq_hold = "·".join(k for k, ok in (("롱숏", rdy["ls"]), ("펀딩비", rdy["fr"])) if not ok) + " 미수신"   # 실패한 항목만
+            liq_hold = self._hold_why(sym)
         elif not self._atr_ok(ind):
             liq_hold = f"ATR 데이터 부족 (1h {ind.get('_bars_1h', 0)}봉, 15봉부터)"
         else:
@@ -618,6 +632,17 @@ class _Col3Mixin:
             # 데이터 준비 전(_simple_ind·_default_ind) — 기본값(RSI 50·ATR 2.0·청산 ±2% 등)을 측정값처럼 쓰지 않음 (B3)
             specs.append(("label", "⚠ 데이터 준비 중 — 상세 갱신 후 엔진 판단·권장 레버리지·분석 표시",
                           ORANGE, ("Segoe UI", 8, "bold"), 10, (4, 2)))
+            self._render_verdict_rows(specs)
+            return
+        stale = self._ind_stale_min(sym)
+        if stale is not None:
+            # 봉 조회 멈춤 — 봉으로 만든 엔진 판단(✅)·예상폭·권장 레버리지·점수·기술 요약·Player를 현재 값처럼 쓰지 않음 (다른 탭과 같은 기준, S1).
+            # 봉과 따로 받는 값(24h 변동률·OI·펀딩비·롱숏)과 자체 판정 시각이 있는 가격 예고는 그대로
+            specs.append(("wrap", f"⏸ 갱신 대기 — 마지막 1분봉 {stale}분 전 마감 · 엔진 판단·점수·기술 요약 보류", ORANGE,
+                          ("Segoe UI", 8, "bold"), 10, (4, 2)))
+            if self._sort_mode in ("24h Ticker", "Pending Listing"):      # 봉을 쓰지 않는 선정 근거 줄
+                specs += self._mode_context_specs(sym, ind)
+            specs += self._summary_specs(sym, ind, True)
             self._render_verdict_rows(specs)
             return
         specs += self._engine_specs(sym, ind)
@@ -1172,12 +1197,15 @@ class _Col3Mixin:
         return _rank
 
     @staticmethod
-    def _oi1h_txt(sym: str, oi: float, limit: str = "") -> str:
-        """1시간 OI 변화 — 조회 실패는 0.0%가 아니라 '미수신' (파생 요약과 같은 기준, V5), 이력 1시간 미만은 '이력 부족' (D3)."""
+    def _oi1h_txt(sym: str, oi: float, below: float | None = None) -> str:
+        """1시간 OI 변화 (below: '<기준%'를 붙이고 글자 반올림으로 '3.0%<3%'처럼 보이지 않게, F4) — 조회 실패는 0.0%가 아니라 '미수신' (파생 요약과 같은 기준, V5), 이력 1시간 미만은 '이력 부족' (D3)."""
         rdy = deriv_ready(sym)
         if not rdy["oi"]:
             return "미수신"
-        return f"{round(oi, 1) + 0.0:+.1f}%{limit}" if rdy.get("oi_1h", True) else "이력 부족"   # + 0.0: '-0.0%' 방지
+        if not rdy.get("oi_1h", True):
+            return "이력 부족"
+        d = 1 if below is None else digits_vs(oi, below, digits=1)
+        return f"{round(oi, d) + 0.0:+.{d}f}%{'' if below is None else f'<{below:.0f}%'}"   # + 0.0: '-0.0%' 방지
 
     def _mode_context_specs(self, sym: str, ind: dict) -> list:  # noqa: C901
         mode = self._sort_mode
@@ -1196,11 +1224,14 @@ class _Col3Mixin:
             rise = mode == "Sharp rise"
             res  = self._calc_rise_score(sym) if rise else self._calc_decline_score(sym)
             if not res["ready"]:
-                # 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음 (2026-11-16)
-                out.append(self._ctx_head(f"⚠ {mode} 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+                # 갱신 대상 밖·데이터 준비 전·롱숏/펀딩비 미수신 — 옛 값·기본값이라 채점하지 않음 (2026-11-16)
+                out.append(self._ctx_head(f"⚠ {mode} 채점 보류 ({self._hold_why(sym)}) — 참고용 분석", ORANGE))
             elif not res["qualified"]:
-                _why = (f"SR {res['sr']:.0f}%<50% & FR 미달" if rise          # Sharp decline: 미달 조건 표시 (롱 50% 미만 / FR 음수)
-                        else f"롱쏠림 {res['lr']:.0f}% < 50%" if res["lr"] < 50.0 else f"FR {res['fr']:+.3f}% 음수")
+                # Sharp decline: 미달 조건 표시 (롱 50% 미만 / FR 음수) · 글자 반올림으로 '50% < 50%'처럼 보이지 않게 (F4)
+                _side = res["sr"] if rise else res["lr"]
+                _sd, _fd = digits_vs(_side, 50.0, digits=0), digits_vs(res["fr"], 0.0, digits=3)
+                _why = (f"SR {_side:.{_sd}f}%<50% & FR 미달" if rise
+                        else f"롱쏠림 {_side:.{_sd}f}% < 50%" if _side < 50.0 else f"FR {res['fr']:+.{_fd}f}% 음수")
                 out.append(self._ctx_head(f"⚠ {mode} 자격 미달 ({_why}) — 참고용 분석", ORANGE))
             else:
                 _rank = self._shown_rank(sym)
@@ -1235,28 +1266,29 @@ class _Col3Mixin:
             else:
                 _rank = self._shown_rank(sym)
                 _atr = ind.get("atr", 2.0)
+                _band = _ctx.engine_atr_band("Volatility")
+                _ad = digits_vs(_atr, *(_band or ()), digits=2)     # 아래 엔진 범위 줄과 어긋나 보이지 않게 (F4)
                 # 목록 밖(100위 밖·블랙리스트) → 순위 대신 목록 밖 표시 (V6)
                 _rank_txt = f"  (전체 {_rank}위)" if _rank is not None else "  (목록 밖 — 100위 밖)"
                 out.append(self._row(self._seg("🎯 Volatility 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
-                                     self._seg(f"ATR {_atr:.2f}% ({AtrPercent.label(_atr)})", AtrPercent.color(_atr),
+                                     self._seg(f"ATR {_atr:.{_ad}f}% ({AtrPercent.label(_atr)})", AtrPercent.color(_atr),
                                                ("Consolas", 8, "bold"), anchor="w"),   # 소수 2자리 (V5)
                                      self._seg(_rank_txt, DIM_TEXT, ("Segoe UI", 8), anchor="w"), pady=(2, 1)))
                 # 엔진 Volatility 모드 G4 ATR% 허용 범위 — 1열 '엔진 ATR 범위' 열과 같은 판정 (진입 보장 아님)
-                _band = _ctx.engine_atr_band("Volatility")
                 if _band is not None:
                     _lo, _hi = _band
                     if _atr > _hi:
                         _btxt, _bcol = f"▲ 엔진 ATR 범위 초과 (>{_hi:.1f}%) — 진입 차단", ORANGE
                     elif _atr < _lo:
-                        _btxt, _bcol = f"▼ 엔진 ATR 범위 미만 (<{_lo:.2f}%) — 진입 차단", DIM_TEXT
+                        _btxt, _bcol = f"▼ 엔진 ATR 범위 미만 (<{_lo:.{_ad}f}%) — 진입 차단", DIM_TEXT
                     else:
-                        _btxt, _bcol = f"✓ 엔진 ATR 범위 안 ({_lo:.2f}~{_hi:.1f}%) — 다른 진입 조건은 별도", POSITIVE
+                        _btxt, _bcol = f"✓ 엔진 ATR 범위 안 ({_lo:.{_ad}f}~{_hi:.1f}%) — 다른 진입 조건은 별도", POSITIVE
                     out.append(self._row(self._seg(_btxt, _bcol, ("Consolas", 8), anchor="w")))
         elif mode == "4TF Optimization":
             res = self._calc_4tf_score(sym)
             if not res["ready"]:
-                # T8: 갱신 대상 밖·데이터 준비 전 — 옛 값·기본값이라 채점하지 않음
-                out.append(self._ctx_head("⚠ 4TF Optimization 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
+                # T8: 갱신 대상 밖·데이터 준비 전·롱숏/펀딩비 미수신 — 옛 값·기본값이라 채점하지 않음
+                out.append(self._ctx_head(f"⚠ 4TF Optimization 채점 보류 ({self._hold_why(sym)}) — 참고용 분석", ORANGE))
             else:
                 _rank = self._shown_rank(sym)
                 sc = res["scores"]
@@ -1290,17 +1322,18 @@ class _Col3Mixin:
                     _atr_rdy = self._atr_ok(ind)
                     # ATR 계산 불가 → 엔진 G4 건너뜀 (m4_entry: atr_pct > 0일 때만 판정 — 기술 분석 탭과 같은 표시, B11)
                     _atr_ok = (not _atr_rdy) or _band4[0] <= _atr4 <= _band4[1]
-                    _atr_txt = (f"ATR {_atr4:.2f}% ({_band4[0]:.2f}~{_band4[1]:.1f}) {'✅' if _atr_ok else '❌'}"
+                    _ad = digits_vs(_atr4, *_band4, digits=2)     # 글자 반올림으로 기준과 어긋나 보이지 않게 (F4)
+                    _atr_txt = (f"ATR {_atr4:.{_ad}f}% ({_band4[0]:.{_ad}f}~{_band4[1]:.1f}) {'✅' if _atr_ok else '❌'}"
                                 if _atr_rdy else "ATR 데이터 부족 (G4 건너뜀)")
                     _k5 = ind.get("tf5", {}).get("k", 50.0)
                     if res["base_dir"] == "▲":
-                        _k_ok, _k_rule = _k5 <= _kg[0], f"롱 ≤{_kg[0]:.0f}"
+                        _k_ok, _k_rule, _k_lim = _k5 <= _kg[0], f"롱 ≤{_kg[0]:.0f}", _kg[0]
                     elif res["base_dir"] == "▼":
-                        _k_ok, _k_rule = _k5 >= _kg[1], f"숏 ≥{_kg[1]:.0f}"
+                        _k_ok, _k_rule, _k_lim = _k5 >= _kg[1], f"숏 ≥{_kg[1]:.0f}", _kg[1]
                     else:
-                        _k_ok, _k_rule = False, "방향 중립"
-                    out.append(("label",
-                                f"엔진 4TF 기본 조건: {_atr_txt} · 5분 K {_k5:.0f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
+                        _k_ok, _k_rule, _k_lim = False, "방향 중립", _k5
+                    out.append(("wrap",     # 소수 자리가 늘면 543px를 넘음 — 잘리지 않고 다음 줄로 (F4)
+                                f"엔진 4TF 기본 조건: {_atr_txt} · 5분 K {_k5:.{digits_vs(_k5, _k_lim, digits=0)}f} ({_k_rule}) {'✅' if _k_ok else '❌'}"
                                 f" — 다른 진입 조건 별도",
                                 # 오른쪽 여백 0 — 최악(ATR 12.34%·방향 중립) 545px가 폭 543px에서 잘리던 문제 (2026-11-29)
                                 POSITIVE if (_atr_ok and _k_ok) else ORANGE, ("Consolas", 8), (10, 0), (0, 1)))
@@ -1311,12 +1344,15 @@ class _Col3Mixin:
             if res is None:
                 out.append(self._ctx_head(
                     "⚠ Newly Listed 대상 아님 (1열 목록 밖 — 상장 30일 초과·미상·주식/ETF·자격 미달 또는 상위 30위 밖)", ORANGE))
+            elif not res["ready"] and bars_ready(sym):
+                # 봉 지표는 정상 — Newly 채점 준비(fr_ready)의 나머지 조건은 펀딩비 수신뿐 (롱숏은 사용하지 않음, S3)
+                out.append(self._ctx_head("⚠ Newly Listed 채점 보류 (펀딩비 미수신) — 참고용 분석", ORANGE))
             elif not res["ready"]:
                 # N6: 봉 지표 미준비(갱신 대상 밖·데이터 준비 중) — 기본값을 측정값처럼 표시하지 않음
                 out.append(self._ctx_head("⚠ Newly Listed 채점 보류 (갱신 대상 밖·데이터 준비 중) — 참고용 분석", ORANGE))
             elif not res["qualified"]:
                 out.append(self._ctx_head(
-                    f"⚠ Newly Listed 자격 미달 (VSS {res['vss']:.2f}<1.2 & OI 1h {self._oi1h_txt(sym, res['oi'], '<3%')}) — 참고용 분석", ORANGE))
+                    f"⚠ Newly Listed 자격 미달 (VSS {res['vss']:.{digits_vs(res['vss'], 1.2, digits=2)}f}<1.2 & OI 1h {self._oi1h_txt(sym, res['oi'], 3.0)}) — 참고용 분석", ORANGE))
             else:
                 _rank = list(self._nl_rows).index(sym) + 1   # 1열 표시 순위
                 out.append(self._row(self._seg("🎯 Newly Listed 선정 근거 ", ACCENT_BLUE, ("Segoe UI", 8, "bold"), anchor="w"),
@@ -1336,10 +1372,12 @@ class _Col3Mixin:
         return out
 
     # ── 기술·파생 요약 ────────────────────────────────────────
-    def _summary_specs(self, sym: str, ind: dict) -> list:
+    def _summary_specs(self, sym: str, ind: dict, stale: bool = False) -> list:
         lines = []
         n1h = ind.get("_bars_1h", self._BARS_OK)
-        if n1h < 20:
+        if stale:
+            pass                                  # 봉 멈춤 — 기술 줄 없음 (위 '갱신 대기' 안내, S1)
+        elif n1h < 20:
             # 1h 봉 부족(신규 상장) — RSI 50·EMA 혼조 등 기본값을 측정값처럼 표시하지 않음 (기술 분석 탭과 같은 기준, B11)
             lines.append(("기술 ", f"데이터 부족 (1h {n1h}봉)", "→ 판단 보류 (EMA 20봉 필요)", DIM_TEXT))
         else:
@@ -1357,7 +1395,7 @@ class _Col3Mixin:
         rdy  = deriv_ready(sym)
         _det = get_player(sym)
         player_tags = (([(t.tag_text, t.tag_color, t.strength_pct) for t in _det.tags] if _det else [])
-                       if rdy["fr"] and rdy["ls"] else None)
+                       if rdy["fr"] and rdy["ls"] and not stale else None)
         lev, lev_src = self._cost_leverage(sym, ind)
         dvr = DerivativeVerdictPanel.analyze(
             oi_change_pct = ind.get("oi_change", 0.0) if rdy["oi"] else None,
@@ -1382,8 +1420,8 @@ class _Col3Mixin:
         gates = gates or engine_gates(sym, self._sort_mode, ind)   # 파생분석 탭은 이미 구한 판정 전달 (중복 계산 제거)
         if gates is not None:
             return gates["leverage"], "엔진"
-        if not (self._atr_ok(ind) and deriv_ready(sym)["ls"]):
-            return 1, "기준"                      # 권장 레버리지 보류 중 — 1배 기준 비용 (V3)
+        if not (self._atr_ok(ind) and deriv_ready(sym)["ls"]) or self._ind_stale_min(sym) is not None:
+            return 1, "기준"                      # 권장 레버리지 보류 중(봉 멈춤 포함, S1) — 1배 기준 비용 (V3)
         return self._rec_leverage(ind), "권장"
 
     # ── Newly Listed 생애주기 (상장 일수가 있는 종목 — Sort by가 Newly Listed일 때만) ──
@@ -1460,7 +1498,7 @@ class _Col3Mixin:
             _hit = ""
             if not res["ready"]:
                 # 롱숏·FR 미수신 — 1열은 자격 미달로 채점하지 않으므로 가산점도 표시하지 않음 (기존: 기본값 태그로 ✅ +2)
-                _bonus_txt, _bonus_col = "— 채점 보류 (롱숏·펀딩비 미수신)", DIM_TEXT
+                _bonus_txt, _bonus_col = f"— 채점 보류 ({self._hold_why(sym)})", DIM_TEXT
             elif res["scores"]["player"]:
                 _bonus_txt, _bonus_col = f"✅ +{res['scores']['player']}/2점", POSITIVE
                 _hit = "·".join(k for k in (_det.keys if _det else []) if k in _bonus_keys)   # 가산 근거 태그
@@ -1503,7 +1541,7 @@ class _Col3Mixin:
         # ── Player Detection 상세 ─────────────────────────────
         if not _ready:
             # 롱숏·FR 조회 실패·미수신 — 기본값(50%·0%)으로 만든 '플레이어 없음'을 표시하지 않음 (H1)
-            specs.append(("label", "⚠ 롱숏·펀딩비 미수신 — Player 판정 보류", ORANGE, ("Segoe UI", 8, "bold"), 12, (8, 1)))
+            specs.append(("label", f"⚠ {self._hold_why(sym)} — Player 판정 보류", ORANGE, ("Segoe UI", 8, "bold"), 12, (8, 1)))
             specs.append(("label", "수신 후 다음 갱신에 표시", DIM_TEXT, ("Segoe UI", 8), 12, (1, 4)))
         elif not _tags:
             specs.append(("label", "─  감지된 주요 플레이어 없음", DIM_TEXT, ("Segoe UI", 9), 12, (8, 0)))

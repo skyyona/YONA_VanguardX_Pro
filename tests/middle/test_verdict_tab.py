@@ -201,6 +201,9 @@ def root():
 
 
 class _DM:
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (S1)
+
     def __init__(self, ind, gates=None, hours=8, days=0):
         self.ind, self.gates, self.hours, self.days = ind, gates, hours, days
 

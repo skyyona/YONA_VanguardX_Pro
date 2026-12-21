@@ -99,6 +99,11 @@ class WebSocketTicker:
 
     # ── WebSocket 이벤트 핸들러 ───────────────────────────────
     def _on_open(self, ws) -> None:
+        # 연결 준비 중 들어온 stop()의 close()는 무시될 수 있다 (run_forever가 시작할 때 keep_running=True로 되돌림)
+        # → 연결 직후 다시 확인해 닫는다 (WebSocketKlines와 같은 처리, F7)
+        if not self._running:
+            ws.close()
+            return
         self._connected = True
 
     def _on_close(self, ws, code, msg) -> None:

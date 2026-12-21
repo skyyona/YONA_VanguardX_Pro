@@ -119,6 +119,7 @@ from middle.col2_chart_indicators.divergence_detector import DivergenceDetector
 from middle.col2_chart_indicators.macro_4tf_entry import engine_macro_score
 from middle.col3_analysis_panels.derivative_analysis.liquidation_proximity import LiquidationProximityPanel
 from middle.analysis.tag_detector import TagDetector, TagDetectionResult
+from middle.analysis.number_text import digits_vs
 
 # ── 색상 상수 (middle_panel.py 와 동일 팔레트) ─────────────────
 _POS  = "#11de93"
@@ -354,6 +355,7 @@ class MiddleDataManager:
         self._last_detail_sym:  str   = ""
         self._last_detail_time: float = 0.0
         self._engine_sym:       str   = ""   # 거래 엔진 종목 — 설정 중에는 WS klines가 이 종목에 고정
+        self._assigned_sym:     str   = ""   # 하단에 배정한 종목 — 거래 활성화 전에도 STAGE2·3 갱신 (F1)
         self._lock = threading.Lock()
         # WebSocket 실시간 ticker (1초 Push)
         self._ws_ticker: WebSocketTicker | None = None
@@ -372,6 +374,7 @@ class MiddleDataManager:
         self._ws_update_count: int = 0   # rebuild_ranking_rows 주기 카운터
         self._running: bool = False      # auto_refresh_loop 실행 여부
         self._loop_gen: int = 0          # START 회차 — 이전 회차 루프가 남아 이중 갱신되지 않게
+        self._cache_gen: int = 0         # STOP(캐시 비움) 회차 — STOP 전에 시작한 조회 결과를 비운 캐시에 쓰지 않게 (F6)
         self._onboard_ok: bool = False   # 마지막 상장일(exchangeInfo) 조회 성공 여부 — 실패면 60초마다 재조회
         self._last_refresh_error:      str   = ""
         self._last_refresh_error_time: float = 0.0
@@ -390,7 +393,7 @@ class MiddleDataManager:
         self._ws_klines.start(self._engine_sym or self._last_detail_sym)
         self._chart_ws = WebSocketKlines(on_closed=self._on_chart_closed, on_live=self._on_chart_live)
         self._chart_ws.start(self._chart_sym)   # "" 이면 2열이 종목을 그릴 때(set_chart_symbol) 연결
-        threading.Thread(target=self._auto_refresh_loop, daemon=True).start()
+        threading.Thread(target=self._auto_refresh_loop, args=(self._loop_gen,), daemon=True).start()
 
     def stop_auto_refresh(self) -> None:
         """백그라운드 자동 갱신 중지 + 캐시 초기화."""
@@ -415,6 +418,8 @@ class MiddleDataManager:
             self._chart_ws = None
         # 캐시 초기화 — STOP 후 재START 시 신선한 데이터
         with self._lock:
+            self._cache_gen += 1                   # 진행 중인 조회 결과는 버림 (F6)
+            self._jobs_running = set()             # 재START 첫 STAGE2·3를 이전 회차 작업 때문에 건너뛰지 않게 (F6)
             self._chart_sym = ""   # 재START 후 같은 종목을 다시 그려도 4h·1d 차트 전용 봉을 새로 받게
             self._last_detail_sym = ""   # 화면 선택 해제 — 재START 후 옛 선택 종목을 WS 구독·추가 갱신하지 않게 (2026-12-05 C8)
             self._chart_bars = {}
@@ -483,6 +488,12 @@ class MiddleDataManager:
         if symbol:
             threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
 
+    def set_assigned_symbol(self, symbol: str) -> None:
+        """하단에 배정한 종목("" = 해제) — 거래량 상위 100 밖이어도 STAGE2·3 갱신 대상에 포함 (F1 — 기존: 선택을 해제하면
+        거래 활성화 전까지 지표·봉이 멈춰 하단 차트와 SL/Trail 자동 계산이 옛 값). STOP에도 유지 (배정이 남으므로)."""
+        with self._lock:
+            self._assigned_sym = symbol
+
     def refresh_detail_now(self, symbol: str) -> None:
         """쿨다운 없이 즉시 상세 갱신(백그라운드) — 엔진 봉 마감 대기 중 WS 미도착 보완용."""
         threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
@@ -524,10 +535,11 @@ class MiddleDataManager:
         self._rebuild_ranking_rows()
 
     def _m4_use_macro(self) -> bool:
-        """1열 Sort by와 이름이 같은 엔진 모드의 use_macro (_strategy.json, 없으면 엔진 기본값) — 행 생성 1회마다 읽음."""
+        """1열 Sort by와 이름이 같은 엔진 모드의 use_macro (_strategy.json, 없으면 엔진 기본값) — 행 생성 1회마다 읽음.
+        엔진 모드가 아니면(Pending Listing) False (F3 — 기존: 기본값 True로 2열 '롱 보류'·헤더 '거시차단', 3열은 '엔진 모드 아님')."""
         with self._lock:
             mode = self._sort_mode
-        return StrategyLoader.load_or_default(mode).use_macro
+        return mode in MODE_CONFIG and StrategyLoader.load_or_default(mode).use_macro
 
     def get_ohlcv(self, symbol: str, interval: str = "5m", n: int = 60) -> list[dict]:
         """generate_ohlcv() 호환 dict 리스트 반환.
@@ -698,12 +710,12 @@ class MiddleDataManager:
             return statistics.median(hist) if hist else None
 
     def _ind_fresh(self, symbol: str) -> bool:
-        """지표 캐시가 지금 갱신되는 종목인지 — 거래량 상위 100(STAGE2·3 대상)·엔진 종목·선택 종목.
+        """지표 캐시가 지금 갱신되는 종목인지 — 거래량 상위 100(STAGE2·3 대상)·엔진 종목·배정 종목·선택 종목.
         그 밖(갱신 대상에서 빠진 종목)에 남은 캐시는 옛 값이라 1열 행·Player 표시에 쓰지 않는다
         (2026-11-12 — 급등 때 100위 안에 들었다 빠진 종목이 옛 '롱 대기'·추세 단계를 계속 표시하던 문제).
         엔진 입력(get_ind)은 바꾸지 않는다."""
         return (self._vol_rank.get(symbol, 999) <= _STAGE2_TOPN
-                or symbol in (self._engine_sym, self._last_detail_sym)
+                or symbol in (self._engine_sym, self._assigned_sym, self._last_detail_sym)
                 or symbol in self._newly_syms)        # 신규 상장 추가 갱신 대상 (2026-11-16 Newly ①)
 
     def engine_atr_band(self, mode: str = "Volatility") -> tuple[float, float]:
@@ -767,15 +779,17 @@ class MiddleDataManager:
                 return "롱 전용 모드"
             # G4·G_ema — 1시간봉 조건이라 몇 시간씩 이어짐 (2026-12-14 V1: 빠져 있어 엔진이 막는 종목에 ✅). 값이 없으면 엔진처럼 건너뜀
             if 0 < atr < atr_lo:
-                return f"ATR {atr:.2f}% < {atr_lo:.2f}% (G4)"
+                d = digits_vs(atr, atr_lo, digits=2)     # 글자 반올림으로 '8.00% > 8.00%'처럼 보이지 않게 (F4)
+                return f"ATR {atr:.{d}f}% < {atr_lo:.{d}f}% (G4)"
             if atr > atr_hi:
-                return f"ATR {atr:.2f}% > {atr_hi:.2f}% (G4)"
+                d = digits_vs(atr, atr_hi, digits=2)
+                return f"ATR {atr:.{d}f}% > {atr_hi:.{d}f}% (G4)"
             if cfg.macro_ema and e5 > 0 and e50 > 0 and (e5 <= e50 if is_long else e5 >= e50):
                 return f"1h EMA5 {'≤' if is_long else '≥'} EMA50 (G_ema)"
             if is_long and rsi15 < 50.0:
-                return f"15m RSI {rsi15:.1f} < 50 (G2)"
+                return f"15m RSI {rsi15:.{digits_vs(rsi15, 50.0, digits=1)}f} < 50 (G2)"
             if not is_long and rsi15 > 50.0:
-                return f"15m RSI {rsi15:.1f} > 50 (G2)"
+                return f"15m RSI {rsi15:.{digits_vs(rsi15, 50.0, digits=1)}f} > 50 (G2)"
             if mac is not None and ((is_long and mac <= -1) or (not is_long and mac >= 1)):
                 return f"거시 {mac:+d}/3 (G7.5)"
             return _g8(pf, is_long)
@@ -947,7 +961,7 @@ class MiddleDataManager:
 
     # ══ 내부 갱신 ══════════════════════════════════════════════
 
-    def _auto_refresh_loop(self) -> None:
+    def _auto_refresh_loop(self, gen: int | None = None) -> None:
         """4단계 자동 갱신 루프 (데몬 스레드, 5초 기본 단위).
 
         Ticker: 5초마다  — 전체 24h 변동률 갱신 → 랭킹 순위 반영
@@ -955,10 +969,13 @@ class MiddleDataManager:
         STAGE3: 매분 봉 마감 + 8초 — 7TF klines 갱신(마감된 TF만 새 봉 조회) → TF정렬·ATR%·EMA·4TF별점
         STAGE1: 클릭 즉시 — request_selected() 에서 처리
         """
-        gen = self._loop_gen   # STOP 후 5초 안에 다시 START하면 이 루프는 끝나고 새 루프만 돈다 (2026-12-04)
+        if gen is None:        # STOP 후 5초 안에 다시 START하면 이 루프는 끝나고 새 루프만 돈다 (2026-12-04)
+            gen = self._loop_gen
         # ── 초기 실행 ─────────────────────────────────────────
         self._refresh_tickers()
         self._fetch_onboard_map()
+        if not self._running or gen != self._loop_gen:
+            return             # 초기 조회 중 STOP — STAGE2·3를 시작하지 않음 (F6)
         self._start_job("stage2", self._refresh_topn_scores, _STAGE2_TOPN)
         self._stage3_minute = (int(time.time() * 1000) - _STAGE3_DELAY_MS) // 60_000
         self._start_job("stage3", self._refresh_topn_klines, 100)
@@ -1041,6 +1058,7 @@ class MiddleDataManager:
         in_list: 1열 24h Ticker 목록(24h 변동률 상위 100) 종목 — 목록 조건 경계로 판정."""
         now_ms = int(time.time() * 1000)
         with self._lock:
+            cgen = self._cache_gen
             self._forecast_checked[symbol] = now_ms // 300_000
         bars = self._ohlcv_svc.fetch(symbol, "5m", _FORECAST_BARS_LIMIT)
         oi   = self._oi_svc.fetch_series(symbol, "5m", _FORECAST_OI_LIMIT)
@@ -1050,6 +1068,8 @@ class MiddleDataManager:
             feats = compute_features(bars, oi)
         if feats is None:   # 판단 보류 표시 (기록 파일 제외)
             with self._lock:
+                if cgen != self._cache_gen:
+                    return None   # 조회 중 STOP — 비운 캐시에 쓰지 않음 (F6)
                 prev = self._forecast.get(symbol)
                 # 조회 일시 실패(빈 응답)·일시 부족: 30분 안의 직전 정상 판정은 유지 — '휴장·신규 상장' 오표시·판정 소실 방지
                 if prev is None or prev["feats"] is None or now_ms - prev["t"] > _FORECAST_KEEP_MS:
@@ -1061,6 +1081,8 @@ class MiddleDataManager:
         rec = {"t": bars[-1].close_time + 1, "feats": feats, "result": result,
                "text": text, "status": status, "price": bars[-1].close}
         with self._lock:
+            if cgen != self._cache_gen:
+                return None
             self._forecast[symbol] = rec
         return rec
 
@@ -1073,6 +1095,7 @@ class MiddleDataManager:
             selected = self._last_detail_sym
         list_syms = [t.symbol for t in self._change_ranked(_FORECAST_TOPN)]
         in_set = set(list_syms)
+        cgen = self._cache_gen
         other_syms = [t.symbol for t in by_vol if t.symbol not in in_set]
         syms = list_syms + other_syms
         flags = [True] * len(list_syms) + [False] * len(other_syms)
@@ -1082,7 +1105,8 @@ class MiddleDataManager:
         if not syms or not self._forecaster.ok:
             return
         with ThreadPoolExecutor(max_workers=_FORECAST_WORKERS) as pool:
-            recs = list(pool.map(self._forecast_one_safe, syms, flags))
+            recs = list(pool.map(lambda s, f: self._forecast_one_safe(s, f) if cgen == self._cache_gen else None,
+                                 syms, flags))        # STOP 뒤 남은 종목은 조회하지 않음 (F6)
         self._append_forecast_log([(s, r) for s, r in zip(syms, recs) if r is not None])
         cb = self._on_detail_ready_cb
         if cb is not None and selected and selected in syms:
@@ -1162,22 +1186,26 @@ class MiddleDataManager:
     def _start_job(self, name: str, target, *args) -> None:
         """주기 작업 스레드 시작 — 같은 작업이 아직 실행 중이면 건너뜀 (느린 응답·차단 중 겹침 방지, 2026-11-15)."""
         with self._lock:
-            if name in self._jobs_running:
+            running = self._jobs_running     # STOP이 새 집합으로 바꿈 — 이전 회차 작업은 이전 집합만 지움 (F6)
+            if name in running:
                 return
-            self._jobs_running.add(name)
+            running.add(name)
 
         def run():
             try:
                 target(*args)
             finally:
                 with self._lock:
-                    self._jobs_running.discard(name)
+                    running.discard(name)
         threading.Thread(target=run, daemon=True).start()
 
     def _refresh_spreads(self) -> None:
         """전체 심볼 호가 스프레드 (ask−bid)/mid×100 표본 1개씩 추가 — 조회 실패 시 기존 표본 유지."""
+        cgen = self._cache_gen
         rows = self._client.fetch_all_book_tickers()
         with self._lock:
+            if cgen != self._cache_gen:
+                return   # 조회 중 STOP (F6)
             for d in rows:
                 sym = d.get("symbol", "")
                 try:
@@ -1246,10 +1274,13 @@ class MiddleDataManager:
         """STAGE2: 상위 N개 심볼 L/S·FR·OI 병렬 갱신 (5스레드, ~15초).
         Sharp Rise·Decline 별점·필터 정확도 및 장 단계 실데이터화.
         """
+        cgen = self._cache_gen
         tickers = self._refresh_targets(n)
         self._refresh_funding_window()
 
         def _one(ticker: "SymbolTicker") -> None:
+            if cgen != self._cache_gen:
+                return   # STOP — 남은 종목은 대기·조회하지 않음 (F6)
             rate_gate.defer_if_over_soft_cap()   # 이번 분 IP 사용량 1,900 이상 → 다음 분까지 대기 (2026-11-16)
             if rate_gate.remaining() > 0:   # 차단 중 — 남은 종목 조회 생략 (기존 값 유지)
                 return
@@ -1274,6 +1305,8 @@ class MiddleDataManager:
                 ind["oi_change_1h"] = oi_1h   # Sharp rise OI 항목 (1시간, 부호 유지)
                 ind["_stage2_ready"] = True   # 청산 근접도 계산 조건 (_apply_liq)
                 with self._lock:
+                    if cgen != self._cache_gen:
+                        return   # 조회 중 STOP — 비운 캐시에 옛 값을 쓰지 않음 (F6)
                     if sym == self._engine_sym:
                         return   # 조회 중 엔진 고정 — 엔진 입력은 상세 갱신 값만 (2026-12-06, 기존: 롱숏·FR만 덮어씀)
                     # 네트워크 대기 중 다른 단계가 갱신한 필드를 되돌리지 않도록
@@ -1304,10 +1337,13 @@ class MiddleDataManager:
         TF정렬·ATR%·EMA·StochRSI·4TF별점·장 단계 실데이터화.
         갱신 TF: 1m·3m·5m·15m·1h·4h·1d (단기·일일 추세 — middle.analysis.trend)
         """
+        cgen = self._cache_gen
         tickers = self._refresh_targets(n)
         self._stage3_stale = False
 
         def _one(ticker: "SymbolTicker") -> None:
+            if cgen != self._cache_gen:
+                return   # STOP — 남은 종목은 대기·조회하지 않음 (F6)
             rate_gate.defer_if_over_soft_cap()   # 이번 분 IP 사용량 1,900 이상 → 다음 분까지 대기 (2026-11-16)
             if rate_gate.remaining() > 0:   # 차단 중 — 남은 종목 조회 생략 (기존 값 유지)
                 return
@@ -1430,6 +1466,8 @@ class MiddleDataManager:
 
                 ind["_data_ready"] = True
                 with self._lock:
+                    if cgen != self._cache_gen:
+                        return   # 조회 중 STOP — 비운 캐시에 옛 봉을 쓰지 않음 (F6)
                     if _has_newer(self._ohlcv_cache.get(sym, {}), bars):
                         return   # 수집 중 더 최신 봉이 반영됨 — 이번 STAGE3 결과로 되돌리지 않음
                     # 네트워크 대기 중 다른 단계가 갱신한 필드를 되돌리지 않도록
@@ -1452,7 +1490,10 @@ class MiddleDataManager:
 
         with ThreadPoolExecutor(max_workers=_STAGE3_WORKERS) as pool:
             pool.map(_one, tickers)
-        self._stage3_done = True   # 시작 후 첫 완료 → 예고 판정 시작 가능
+        with self._lock:
+            if cgen != self._cache_gen:
+                return             # 이전 회차 작업 — 새 회차의 첫 완료로 치지 않음 (F6)
+            self._stage3_done = True   # 시작 후 첫 완료 → 예고 판정 시작 가능
 
         # STAGE3 완료 콜백 → TF합의·ATR%·EMA 즉시 UI 반영
         cb = self._on_klines_ready_cb
@@ -1473,8 +1514,11 @@ class MiddleDataManager:
         """
         if not tickers:
             return
+        cgen = self._cache_gen
         trading = self._client._get_trading_symbols()
         with self._lock:
+            if cgen != self._cache_gen:
+                return   # 처리 중 STOP (F6)
             merged = dict(self._tkr_map)
             for t in tickers:
                 merged[t.symbol] = t
@@ -1510,6 +1554,7 @@ class MiddleDataManager:
         with self._lock:
             if symbol not in (self._engine_sym, self._last_detail_sym):
                 return
+            cgen   = self._cache_gen
             cached = self._ohlcv_cache.get(symbol, {})
             cur    = cached.get(tf)
             deriv  = self._deriv_cache.get(symbol)
@@ -1524,9 +1569,10 @@ class MiddleDataManager:
         if bars is None:
             threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
             return
-        self._compute_detail(symbol, bars, *deriv)
+        self._compute_detail(symbol, bars, *deriv, cgen=cgen)
 
     def _refresh_tickers(self) -> None:
+        cgen = self._cache_gen
         try:
             tickers = self._tkr_svc.fetch_all()
             if not tickers:
@@ -1540,6 +1586,8 @@ class MiddleDataManager:
             sorted_vol = sorted(tickers, key=lambda t: t.volume_usdt, reverse=True)
             vol_rank = {t.symbol: i + 1 for i, t in enumerate(sorted_vol)}
             with self._lock:
+                if cgen != self._cache_gen:
+                    return   # 조회 중 STOP — 비운 시세 목록을 옛 값으로 채우지 않음 (F6)
                 self._tickers         = tickers          # API 응답 원본 (전체)
                 self._sorted_tickers  = sorted_vol       # 거래량 내림차순 (전체)
                 self._tkr_map         = {t.symbol: t for t in tickers}
@@ -1620,11 +1668,12 @@ class MiddleDataManager:
         with self._lock:
             self._newly_syms = {t.symbol for t in extra}
             # 화면 선택 종목(2열·3열이 보는 종목)이 대상 밖이면 추가 — 클릭 때 1회 조회 뒤 갱신이 없어 파생 값 '미수신'·지표 고정 (2026-12-05 C8).
-            # 엔진 종목은 넣지 않음 (상세 갱신·WS 경로만 — 엔진 입력 불변)
-            sel = self._tkr_map.get(self._last_detail_sym)
-            if (sel is not None and sel.symbol != self._engine_sym and sel.symbol not in top_set
-                    and sel.symbol not in self._newly_syms):
-                extra.append(sel)
+            # 하단 배정 종목도 같은 방식 (F1). 엔진 종목은 넣지 않음 (상세 갱신·WS 경로만 — 엔진 입력 불변)
+            for sym in dict.fromkeys((self._last_detail_sym, self._assigned_sym)):
+                sel = self._tkr_map.get(sym)
+                if (sel is not None and sym != self._engine_sym and sym not in top_set
+                        and sym not in self._newly_syms):
+                    extra.append(sel)
             # 갱신 대상 밖으로 빠진 종목의 봉 지표는 옛 값 — 준비 해제 → 다시 들어오면 다음 STAGE3 계산까지 채점·표시 보류
             # (2026-12-06 — 기존: 순위 복귀 즉시 몇 시간 전 ATR·StochRSI로 채점). 엔진 종목은 제외 (엔진 입력 불변)
             keep = top_set | {t.symbol for t in extra} | {self._engine_sym}
@@ -1650,6 +1699,7 @@ class MiddleDataManager:
 
     def _refresh_detail(self, symbol: str) -> None:
         """선택 심볼 전체 지표 갱신 (REST)."""
+        cgen = self._cache_gen
         try:
             # OHLCV 7 TF 병렬 수집
             with ThreadPoolExecutor(max_workers=len(_DETAIL_TFS)) as ex:
@@ -1666,6 +1716,8 @@ class MiddleDataManager:
             deriv_ts = time.time()   # 파생 데이터 조회 시각 — WS 봉 마감 재계산도 이 시각 기준 (재계산 시각 아님)
 
             with self._lock:
+                if cgen != self._cache_gen:
+                    return   # 조회 중 STOP — 비운 캐시에 옛 값을 쓰지 않음 (F6)
                 self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, deriv_ts, deriv_ts)
                 # 단조 가드 — WS로 이미 반영된 더 최신 봉을 REST 응답(마감 직후 이전 봉까지)으로 되돌리지 않음
                 cached = self._ohlcv_cache.get(symbol, {})
@@ -1684,10 +1736,11 @@ class MiddleDataManager:
                 self._last_refresh_error_time = time.time()
             logging.warning("middle detail %s: %s", symbol, e)
             return
-        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok)
+        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok, cgen)
 
     def _compute_detail(self, symbol: str, bars: dict, fr, oi, ls, oi_1h: float = 0.0,
-                        ls_ts: float = 0.0, fr_ts: float = 0.0, bars_ok: bool = True) -> None:
+                        ls_ts: float = 0.0, fr_ts: float = 0.0, bars_ok: bool = True,
+                        cgen: int | None = None) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
         oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · ls_ts·fr_ts: 롱숏·FR 수신 시각
         (STAGE2가 한 항목만 받으면 그 항목만 새 시각, P1).
@@ -1775,6 +1828,8 @@ class MiddleDataManager:
             ind["swing_bear"] = s_bear
 
             with self._lock:
+                if cgen is not None and cgen != self._cache_gen:
+                    return   # 계산 중 STOP (F6)
                 if _has_newer(self._ohlcv_cache.get(symbol, {}), bars):
                     return   # 계산 중 더 최신 봉이 반영됨 — 그 결과 유지
                 self._ind_cache[symbol] = ind
