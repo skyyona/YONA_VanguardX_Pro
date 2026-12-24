@@ -65,7 +65,9 @@ def root():
 def _dm(monkeypatch, ind: dict, ready: bool = True, oi_ok: bool = True) -> MiddleDataManager:
     m = MiddleDataManager.__new__(MiddleDataManager)
     ts = time.time() if ready else 0.0
-    m._ind_cache = {s: dict(v, _data_ready=v.get("_data_ready", True), _ls_ts=ts, _fr_ts=ts) for s, v in ind.items()}
+    m._ind_cache = {s: dict(v, _data_ready=v.get("_data_ready", True), _ls_ts=ts, _fr_ts=ts,
+                            _oi_ts=v.get("_oi_ts", time.time() if oi_ok else 0.0), _oi_1h_ok=v.get("_oi_1h_ok", oi_ok))
+                    for s, v in ind.items()}
     m._tkr_map, m._onboard_map, m._ranking_rows = {}, {}, []
     m._vol_rank = {s: i + 1 for i, s in enumerate(ind)}
     m._engine_sym = m._assigned_sym = m._last_detail_sym = ""
@@ -135,7 +137,7 @@ def test_d1_oi_fetch_status():
 def test_d1_deriv_ready(monkeypatch):
     m = _dm(monkeypatch, {"AUSDT": dict(_BASE)}, oi_ok=False)
     assert m.deriv_ready("AUSDT") == {"fr": True, "ls": True, "oi": False, "oi_1h": False}
-    m._oi_svc.status["AUSDT"] = (time.time() - 200, True)                           # 180초 초과 — 옛 값
+    m._ind_cache["AUSDT"]["_oi_ts"] = time.time() - 200                              # 180초 초과 — 옛 값
     assert m.deriv_ready("AUSDT")["oi"] is False
     m._ind_cache["AUSDT"]["_data_ready"] = False
     assert m.deriv_ready("AUSDT") == {"fr": False, "ls": False, "oi": False, "oi_1h": False}

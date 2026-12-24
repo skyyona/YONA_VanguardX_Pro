@@ -111,6 +111,10 @@ class _Col3Mixin:
          change, change_color,
          cum_pct, cum_color,
          phase, phase_color, phase_priority) = data
+        if self._ind_stale_min(symbol) is not None:
+            # 봉 수신 멈춤 — 옛 15m RSI·EMA로 만든 '롱 대기·상승 진행'을 현재 신호처럼 두지 않음 (3열 '갱신 대기'와 같은 기준, G3).
+            # 1열 행(get_row)은 그대로 (1열 확정)
+            tf_text, tf_color, phase, phase_color = "⏸ 갱신 대기", ORANGE, "——", DIM_TEXT
 
         left = tk.Frame(self._hdr_f, bg=DARK_PANEL)
         left.pack(side="left", padx=16)
@@ -402,7 +406,8 @@ class _Col3Mixin:
                 ema_txt += " · 20봉 미만 → 둘 다 마지막 1h 종가"
             elif n1h < 50:
                 ema_txt += " · EMA50 부족 → 마지막 1h 종가와 비교"
-        rsi_txt = (f"15m RSI {gates['rsi15']:.1f} (G2 롱 ≥50·숏 ≤50)" if gates.get("rsi15_ready")
+        rsi_txt = (f"15m RSI {gates['rsi15']:.{digits_vs(gates['rsi15'], 50.0, digits=1)}f} (G2 롱 ≥50·숏 ≤50)"
+                   if gates.get("rsi15_ready")
                    else "15m RSI 데이터 부족 → 엔진 50 (G2 양쪽 통과)")
         vm = gates.get("volume_mult")
         vol_txt = f"1m 거래량 ×{ind.get('volume_ratio', 1.0):.2f} (G5 {'≥' + format(vm, '.1f') if vm else '미적용'})"

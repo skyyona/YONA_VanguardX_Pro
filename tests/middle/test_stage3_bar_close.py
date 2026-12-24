@@ -201,6 +201,6 @@ def test_stage_and_forecast_requests_deferred_before_fetch(monkeypatch):
     dm._refresh_topn_scores(1)
     assert order[:2] == ["defer", "ls"]
     order.clear()
-    dm._forecast_one = lambda s, f: order.append("fc")
+    dm._forecast_one = lambda s, f, *a: order.append("fc")   # 작업 회차를 넘김 (G5)
     dm._forecast_one_safe("AUSDT", True)
     assert order == ["defer", "fc"]

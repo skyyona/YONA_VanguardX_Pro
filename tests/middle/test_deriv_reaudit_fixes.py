@@ -84,10 +84,10 @@ def test_d3_badge_not_zero_percent(monkeypatch, root):
     _, _, t = _draw(monkeypatch, root, ind, "4TF Optimization", oi_ok=False)
     assert "🎯 OI 1h 미수신 —0" in t
     m, p, _ = _draw(monkeypatch, root, ind, "4TF Optimization")
-    m._oi_svc.ok_1h = {"AUSDT": False}
+    m._ind_cache["AUSDT"]["_oi_1h_ok"] = False
     p._refresh_deriv()
     assert "🎯 OI 1h 이력 부족 —0" in _texts(p._deriv_f)
-    m._oi_svc.ok_1h = {"AUSDT": True}
+    m._ind_cache["AUSDT"]["_oi_1h_ok"] = True
     p._refresh_deriv()
     assert "🎯 OI 1h +0.0% —0" in _texts(p._deriv_f)                                     # 실제 0.0%는 그대로
 
@@ -169,7 +169,8 @@ def test_no_clipping_at_min_width(root, monkeypatch, mode):                     
 
 # ── 재검토 보완 (2026-12-19) ──
 def test_oi_1h_flag_written_before_status(monkeypatch, root):
-    """OI 조회 스레드가 기록하는 중간에 화면이 읽어도 이력 부족(8개)이 '실제 0.0%'로 보이지 않음."""
+    """OI 조회기가 1시간 값 여부(ok_1h)를 status보다 먼저 기록 — status를 본 시점에 이력 부족(8개)이 이미 기록돼 있음.
+    (화면 deriv_ready는 R1부터 그 값을 쓴 조회 결과로 기록한 종목 지표 _oi_1h_ok를 읽음 — test_middle_r_fixes)"""
     m = _dm(monkeypatch, {"AUSDT": dict(_BASE)})
     seen = []
 
@@ -180,7 +181,7 @@ def test_oi_1h_flag_written_before_status(monkeypatch, root):
     class _Status(dict):
         def __setitem__(self, k, v):
             super().__setitem__(k, v)
-            seen.append(m.deriv_ready("AUSDT")["oi_1h"])
+            seen.append(m._oi_svc.ok_1h.get("AUSDT"))
     m._oi_svc = OpenInterestFetcher(_C())
     m._oi_svc.status = _Status()
     m._oi_svc.fetch_changes("AUSDT")

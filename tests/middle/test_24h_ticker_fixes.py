@@ -255,6 +255,9 @@ class _HdrDM:
     def get_row(self, sym):
         return self.row if sym == self.row[0] else None
 
+    def get_last_close(self, sym, tf):
+        return 0   # 봉 없음 = 갱신 대기 판정 안 함 (G3)
+
 
 def _hdr_texts(monkeypatch, root, row, vol_rank):
     monkeypatch.setattr(_ctx, "_data_mgr", _HdrDM(row, vol_rank))

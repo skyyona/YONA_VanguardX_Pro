@@ -229,7 +229,7 @@ def test_live_bar_hidden_when_disconnected_stale_or_older(dm):
 
 # ── ③ 차트 종목 = 화면 선택 종목 (F1) ────────────────────────────
 def test_engine_refresh_request_does_not_move_chart_symbol(dm, monkeypatch):
-    monkeypatch.setattr(dm, "_refresh_detail", lambda s: None)
+    monkeypatch.setattr(dm, "_refresh_detail", lambda s, *a: None)
     T = _now_floor(M)
     dm._ohlcv_cache["SELUSDT"] = {"1m": [_bar(T - M, 1, 2, 0.5, 1.0)]}
     dm.set_chart_symbol("SELUSDT")

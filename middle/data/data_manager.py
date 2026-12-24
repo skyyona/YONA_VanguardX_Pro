@@ -76,7 +76,8 @@ _FORECAST_KEEP_MS    = 1_800_000   # 조회 실패·일시 부족 시 직전 정
 # ── 단계별 필드 소유권 ────────────────────────────────────────
 # 각 갱신 단계는 자기가 담당하는 필드만 캐시에 병합한다.
 # 통째 교체 방식은 네트워크 대기 중 다른 단계가 쓴 결과를 되돌린다.
-_STAGE2_FIELDS = ("long_ratio", "funding_rate", "oi_change", "oi_change_1h", "_stage2_ready", "_ls_ts", "_fr_ts")
+_STAGE2_FIELDS = ("long_ratio", "funding_rate", "oi_change", "oi_change_1h", "_stage2_ready", "_ls_ts", "_fr_ts",
+                  "_oi_ts", "_oi_1h_ok")
 # 채점용 롱숏·FR이 실제 값으로 인정되는 최대 경과 (초) — STAGE2 3회 주기: 연속 2회 조회 실패까지 직전 실제 값 사용 (2026-11-16 H)
 _DERIV_FRESH_SEC = 180.0
 _STAGE3_FIELDS = (
@@ -243,6 +244,20 @@ def _splice_bars(cur: list, new: list, need: int) -> list | None:
     return (cur + fresh)[-need:]
 
 
+def _detect_player(ind: dict) -> TagDetectionResult:
+    """Player 태그 — 캐시 지표 7개 입력. 화면 Player 표시(get_player)와 엔진 G8 금지 키(_set_g8_inputs)가 같이 사용 (R2 —
+    기존: 금지 키만 따로 반올림해 STAGE2가 원값으로 저장한 OI 10.004%에서 화면 '세력 매집'·금지 판정 통과)."""
+    return TagDetector.detect(
+        long_pct      = ind.get("long_ratio",       50.0),
+        fr_pct        = ind.get("funding_rate",      0.0),
+        oi_change_pct = ind.get("oi_change",         0.0),
+        vss           = ind.get("vss",               1.0),
+        bpr           = ind.get("bpr",               0.5),
+        atr_pct       = ind.get("atr",               2.0),
+        price_chg_pct = ind.get("price_change_pct",  0.0),
+    )
+
+
 def _apply_liq(ind: dict) -> None:
     """갱신 대상 행 청산 근접도 — 상세 경로(_compute_detail)와 같은 함수·입력(1h ATR%·FR%·롱 비율).
     STAGE2(FR·롱 비율)와 STAGE3(1h ATR%)가 모두 반영된 뒤에만 계산 — 그 전에는 기본값(±2.0) 유지."""
@@ -323,6 +338,8 @@ class MiddleDataManager:
         self._newly_syms:      set[str]                   = set()   # 추가 갱신 대상 신규 상장(30일 이내·TradFi 제외) — STAGE 실행마다 갱신
         self._spread_hist:     dict[str, deque]           = {}   # symbol → 최근 스프레드(%) 표본
         self._deriv_cache:     dict[str, tuple]           = {}   # symbol → (fr, oi, ls, oi_1h, 롱숏 수신 시각, 펀딩비 수신 시각) — WS 봉 마감 재계산용
+        self._deriv_oi:        dict[str, tuple]           = {}   # symbol → (_deriv_cache OI 실제 값 수신 시각(실패 0), 1시간 OI 실제 값 여부) (R1)
+        self._oi_locks:        dict[str, threading.Lock]  = {}   # 종목별 OI 조회 잠금 — 조회와 그 성공 여부 읽기 사이에 다른 경로 조회가 끼지 않게 (R1)
         # 정산 펀딩비 재사용 — 값은 정산 시각에만 바뀌므로 다음 정산 전 재조회 생략 (fundingRate 500회/5분/IP 한도)
         self._fr_cache:        dict[str, FundingRateData] = {}   # symbol → 마지막으로 받은 정산 펀딩비
         self._fr_window:       dict[str, tuple[int, int]] = {}   # symbol → (마지막 정산 시각, 다음 정산 시각) ms
@@ -387,9 +404,10 @@ class MiddleDataManager:
             return   # 이미 실행 중이면 무시
         self._running = True
         self._loop_gen += 1
-        self._ws_ticker = WebSocketTicker(on_update=self._on_ws_ticker_update)
+        gen = self._cache_gen   # 이 연결이 STOP 뒤 늦게 전달한 시세는 버림 (G5)
+        self._ws_ticker = WebSocketTicker(on_update=lambda t: self._on_ws_ticker_update(t, gen))
         self._ws_ticker.start()
-        self._ws_klines = WebSocketKlines(on_closed=self._on_kline_closed)
+        self._ws_klines = WebSocketKlines(on_closed=lambda s, tf, b: self._on_kline_closed(s, tf, b, gen))   # 늦은 봉 버림 (R4)
         self._ws_klines.start(self._engine_sym or self._last_detail_sym)
         self._chart_ws = WebSocketKlines(on_closed=self._on_chart_closed, on_live=self._on_chart_live)
         self._chart_ws.start(self._chart_sym)   # "" 이면 2열이 종목을 그릴 때(set_chart_symbol) 연결
@@ -433,6 +451,7 @@ class MiddleDataManager:
             self._ranking_rows.clear()
             self._spread_hist.clear()
             self._deriv_cache.clear()
+            self._deriv_oi.clear()
             self._forecast.clear()
             self._forecast_checked.clear()
             self._forecast_slot = -1
@@ -462,11 +481,12 @@ class MiddleDataManager:
             self._last_detail_sym  = symbol
             self._last_detail_time = now
             pinned = bool(self._engine_sym)
+            cgen = self._cache_gen   # 요청 시점 회차 — 그 사이 STOP이면 상세·예고 결과를 쓰지 않음 (R3)
         if self._ws_klines is not None and not pinned:
             self._ws_klines.set_symbol(symbol)
-        threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
+        threading.Thread(target=self._refresh_detail, args=(symbol, cgen), daemon=True).start()
         if self._running and self._forecaster.ok:   # 가격 예고 — 자동 갱신 중에만 (최근 5m 마감 기준 재계산)
-            threading.Thread(target=self._refresh_selected_forecast, args=(symbol,), daemon=True).start()
+            threading.Thread(target=self._refresh_selected_forecast, args=(symbol, cgen), daemon=True).start()
 
     def clear_selected(self) -> None:
         """화면 선택 해제(Clear Coin Analysis) — 선택 종목 추가 갱신(_refresh_targets)·메인 WS(엔진 고정 아닐 때)·차트 WS 구독 중단.
@@ -483,10 +503,11 @@ class MiddleDataManager:
         with self._lock:
             self._engine_sym = symbol
             ws_sym = symbol or self._last_detail_sym
+            cgen = self._cache_gen   # 요청 시점 회차 (R4)
         if self._ws_klines is not None and ws_sym:
             self._ws_klines.set_symbol(ws_sym)
         if symbol:
-            threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
+            threading.Thread(target=self._refresh_detail, args=(symbol, cgen), daemon=True).start()
 
     def set_assigned_symbol(self, symbol: str) -> None:
         """하단에 배정한 종목("" = 해제) — 거래량 상위 100 밖이어도 STAGE2·3 갱신 대상에 포함 (F1 — 기존: 선택을 해제하면
@@ -496,7 +517,7 @@ class MiddleDataManager:
 
     def refresh_detail_now(self, symbol: str) -> None:
         """쿨다운 없이 즉시 상세 갱신(백그라운드) — 엔진 봉 마감 대기 중 WS 미도착 보완용."""
-        threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
+        threading.Thread(target=self._refresh_detail, args=(symbol, self._cache_gen), daemon=True).start()   # 요청 시점 회차 (R4)
 
     def get_last_close(self, symbol: str, tf: str) -> int:
         """캐시된 마지막 마감 봉 close_time(ms). 봉이 없으면 0."""
@@ -544,6 +565,7 @@ class MiddleDataManager:
     def get_ohlcv(self, symbol: str, interval: str = "5m", n: int = 60) -> list[dict]:
         """generate_ohlcv() 호환 dict 리스트 반환.
         캐시 없으면 갱신 경로와 같은 봉 수(_KLINES_LIMITS)로 받아 캐시 — 짧은 목록이 캐시에 남지 않게 함."""
+        cgen = self._cache_gen
         bars = self._ohlcv_cache.get(symbol, {}).get(interval, [])
         key = (symbol, interval)
         # 빈 결과(조회 실패·차단) 뒤 _OHLCV_RETRY_SEC 안에는 다시 조회하지 않음 — 하단 차트 약 2초 갱신이 매번
@@ -557,12 +579,13 @@ class MiddleDataManager:
                 self._ohlcv_fail.pop(key, None)
                 # 조회 중 상세 갱신·WS가 넣은 같거나 더 최신 봉은 유지, 실패(빈 결과)는 캐시에 쓰지 않음 (2026-12-05 D5)
                 with self._lock:
-                    sym_cache = self._ohlcv_cache.setdefault(symbol, {})
-                    cur = sym_cache.get(interval)
-                    if cur and cur[-1].close_time >= bars[-1].close_time:
-                        bars = cur
-                    else:
-                        sym_cache[interval] = bars
+                    if cgen == self._cache_gen:   # 조회 중 STOP이면 받은 봉은 돌려주기만 하고 비운 캐시에 넣지 않음 (G5)
+                        sym_cache = self._ohlcv_cache.setdefault(symbol, {})
+                        cur = sym_cache.get(interval)
+                        if cur and cur[-1].close_time >= bars[-1].close_time:
+                            bars = cur
+                        else:
+                            sym_cache[interval] = bars
             else:
                 self._ohlcv_fail[key] = time.time()
         return [{"o": b.open, "h": b.high, "l": b.low,
@@ -808,17 +831,17 @@ class MiddleDataManager:
     def deriv_ready(self, symbol: str) -> dict[str, bool]:
         """3열 파생 분석 항목별 실제 값 여부 (2026-12-02 D1 — 기존: 기본값·조회 실패 값을 측정값처럼 표시).
         공통: 봉 지표가 들어온 갱신 대상 종목(bars_ready). FR·롱숏: 조회 성공 시각(_fr_ts·_ls_ts)이 _DERIV_FRESH_SEC 이내
-        (ind_ready와 같은 기준). OI: 마지막 OI 조회가 _DERIV_FRESH_SEC 이내이고 이력 3개 이상으로 계산된 경우
-        (조회 실패·이력 부족은 0.0을 반환해 값으로 구분 불가 — OpenInterestFetcher.status).
+        (ind_ready와 같은 기준). OI: 저장된 OI 값이 실제 값(이력 3개 이상)으로 받은 시각(_oi_ts)이 _DERIV_FRESH_SEC 이내
+        (조회 실패·이력 부족은 0.0을 반환해 값으로 구분 불가 — 그 값을 쓴 조회 결과로 기록, R1 — 기존: 마지막 조회 상태
+        OpenInterestFetcher.status를 봐서 다른 경로 조회가 성공하면 저장된 실패 값도 실제 값으로 표시).
         oi_1h: 같은 조회에서 1시간 값(이력 13개)까지 실제로 계산된 경우 (2026-12-18 D3)."""
         ok = self.bars_ready(symbol)
         ind = self._ind_cache.get(symbol) or {}
         now = time.time()
-        oi_ts, oi_ok = getattr(self._oi_svc, "status", {}).get(symbol, (0.0, False))
-        oi = ok and oi_ok and now - oi_ts <= _DERIV_FRESH_SEC
+        oi = ok and now - ind.get("_oi_ts", 0.0) <= _DERIV_FRESH_SEC
         return {"fr": ok and now - ind.get("_fr_ts", 0.0) <= _DERIV_FRESH_SEC,
                 "ls": ok and now - ind.get("_ls_ts", 0.0) <= _DERIV_FRESH_SEC,
-                "oi": oi, "oi_1h": oi and getattr(self._oi_svc, "ok_1h", {}).get(symbol, True)}
+                "oi": oi, "oi_1h": oi and bool(ind.get("_oi_1h_ok"))}
 
     def funding_interval_hours(self, symbol: str) -> int:
         """펀딩비 정산 간격(시간) — fundingInfo(간격이 조정된 종목만 포함)에 있으면 그 값, 없으면 바이낸스 기본 8시간.
@@ -884,21 +907,13 @@ class MiddleDataManager:
         has_rise_tag·has_decline_tag는 절단 전 전체 태그 기준, tags는 강도순 상위 4개(표시용).
         1열 행 배경·Sharp rise/decline Player 가산점·Gold·3열 Player 가산점이 함께 사용.
         지표 없음·갱신 대상 밖(_ind_fresh 아님) → None.
-        (엔진 금지 조건용 ind["_player_keys"]와는 별개 — 상세 갱신 시점 값)"""
+        (엔진 금지 조건용 ind["_player_keys"]는 STAGE2·STAGE3·화면 종목 상세 갱신이 같은 함수(_detect_player)로 기록 — G1·R2)"""
         if not self._ind_fresh(symbol):
             return None
         ind = self.get_ind(symbol)
         if not ind:
             return None
-        return TagDetector.detect(
-            long_pct      = ind.get("long_ratio",       50.0),
-            fr_pct        = ind.get("funding_rate",      0.0),
-            oi_change_pct = ind.get("oi_change",         0.0),
-            vss           = ind.get("vss",               1.0),
-            bpr           = ind.get("bpr",               0.5),
-            atr_pct       = ind.get("atr",               2.0),
-            price_chg_pct = ind.get("price_change_pct",  0.0),
-        )
+        return _detect_player(ind)
 
     def get_player_map(self, symbols: list[str] | None = None) -> dict[str, dict]:
         """Player 감지 — 태그가 감지된 심볼만. symbols: 대상 종목(1열에 표시할 목록), None이면 랭킹 풀(거래량 상위 200).
@@ -974,18 +989,21 @@ class MiddleDataManager:
         # ── 초기 실행 ─────────────────────────────────────────
         self._refresh_tickers()
         self._fetch_onboard_map()
+        # 작업에 넘길 회차는 실행 중 확인보다 먼저 읽음 — STOP이 끝난 뒤 읽으면 새 회차 번호로 STOP 뒤 작업이 저장 (G5)
+        cg = self._cache_gen
         if not self._running or gen != self._loop_gen:
             return             # 초기 조회 중 STOP — STAGE2·3를 시작하지 않음 (F6)
-        self._start_job("stage2", self._refresh_topn_scores, _STAGE2_TOPN)
+        self._start_job("stage2", self._refresh_topn_scores, _STAGE2_TOPN, cg)
         self._stage3_minute = (int(time.time() * 1000) - _STAGE3_DELAY_MS) // 60_000
-        self._start_job("stage3", self._refresh_topn_klines, 100)
-        threading.Thread(target=self._refresh_spreads, daemon=True).start()
+        self._start_job("stage3", self._refresh_topn_klines, 100, cg)
+        threading.Thread(target=self._refresh_spreads, args=(cg,), daemon=True).start()
 
         # ── 주기 카운터 (5초 단위) ────────────────────────────
         _elapsed = 0   # 누적 경과 시간 (초)
 
         while self._running:
             time.sleep(_LOOP_BASE)   # 5초 대기 (기본 단위)
+            cg = self._cache_gen     # 실행 중 확인보다 먼저 (G5)
             if not self._running or gen != self._loop_gen:
                 break
             _elapsed += _LOOP_BASE
@@ -999,10 +1017,12 @@ class MiddleDataManager:
                 if (self._ws_ticker is None or not self._ws_ticker.has_received_data
                         or not self._tickers_full_loaded):
                     self._refresh_tickers()
+                    if not self._running or gen != self._loop_gen:
+                        break        # REST 시세 조회 중 STOP — 이번 회차 작업을 시작하지 않음 (G5)
 
             # ── STAGE2: 60초마다 경량 갱신 (L/S·FR·OI) ───────
             if _elapsed % _STAGE2_INTERVAL == 0:
-                self._start_job("stage2", self._refresh_topn_scores, _STAGE2_TOPN)
+                self._start_job("stage2", self._refresh_topn_scores, _STAGE2_TOPN, cg)
 
             # ── STAGE3: 매분 봉 마감 + 8초 klines 갱신 (마감된 TF만 새 봉 조회) ──
             #   새 봉 미게시 TF가 있으면 같은 분 50초까지 5초마다 재시도 (최신 종목은 조회·계산 생략)
@@ -1010,9 +1030,9 @@ class MiddleDataManager:
             _minute = (_now_ms - _STAGE3_DELAY_MS) // 60_000
             if _minute != self._stage3_minute:
                 self._stage3_minute = _minute
-                self._start_job("stage3", self._refresh_topn_klines, 100)
+                self._start_job("stage3", self._refresh_topn_klines, 100, cg)
             elif self._stage3_stale and _now_ms % 60_000 < _STAGE3_RETRY_UNTIL:
-                self._start_job("stage3", self._refresh_topn_klines, 100)
+                self._start_job("stage3", self._refresh_topn_klines, 100, cg)
 
             if _elapsed % _STAGE3_INTERVAL == 0:
                 # WS klines 미수신 시 선택 심볼 지표 고착 방지 (엔진 정지 상태 대응)
@@ -1031,12 +1051,12 @@ class MiddleDataManager:
 
             # ── 호가 스프레드: 60초마다 전체 표본 1회 ─────────
             if _elapsed % _SPREAD_INTERVAL == 0:
-                threading.Thread(target=self._refresh_spreads, daemon=True).start()
+                threading.Thread(target=self._refresh_spreads, args=(cg,), daemon=True).start()
 
             # ── 가격 예고: 15분 봉 마감 + 240초마다 24h 상위 100·선택 종목 ──
             #   시작 후 STAGE3 첫 갱신이 끝난 뒤부터 (시작 1분 요청 몰림 분산 — 11-13 시작 분 1,501·판정 분 1,818)
             if self._stage3_done and self._forecast_due(int(time.time() * 1000)):
-                self._start_job("forecast", self._refresh_forecasts)
+                self._start_job("forecast", self._refresh_forecasts, cg)
 
             # ── 카운터 리셋 (1시간 기준) + onboard_map 갱신 ──
             if _elapsed >= 3600:
@@ -1053,12 +1073,15 @@ class MiddleDataManager:
         with self._lock:
             return self._forecast.get(symbol)
 
-    def _forecast_one(self, symbol: str, in_list: bool) -> dict | None:
+    def _forecast_one(self, symbol: str, in_list: bool, cgen: int | None = None) -> dict | None:
         """5m 봉 300개(마감 299)·5m OI 290개 조회 → 지표·판정 (forecast.compute_features·Forecaster 단일 정의).
         in_list: 1열 24h Ticker 목록(24h 변동률 상위 100) 종목 — 목록 조건 경계로 판정."""
         now_ms = int(time.time() * 1000)
         with self._lock:
-            cgen = self._cache_gen
+            if cgen is None:
+                cgen = self._cache_gen
+            elif cgen != self._cache_gen:
+                return None   # 작업 시작 뒤 STOP (사용량 대기 중 등) — 새 회차 캐시에 쓰지 않음 (G5)
             self._forecast_checked[symbol] = now_ms // 300_000
         bars = self._ohlcv_svc.fetch(symbol, "5m", _FORECAST_BARS_LIMIT)
         oi   = self._oi_svc.fetch_series(symbol, "5m", _FORECAST_OI_LIMIT)
@@ -1086,16 +1109,18 @@ class MiddleDataManager:
             self._forecast[symbol] = rec
         return rec
 
-    def _refresh_forecasts(self) -> None:
+    def _refresh_forecasts(self, cgen: int | None = None) -> None:
         """판정 → 캐시 갱신·기록 파일 추가(4주 실사용 검증용).
         대상: 24h 변동률 상위 100(1열 24h Ticker 목록, 'list' 조건) + 그 밖 거래량 상위 100('all' 조건 — 검증 표본,
-        2026-11-12 추가: 그 밖 조건 표시가 기록 0행이라 검증 불가였음) + 선택 종목."""
+        2026-11-12 추가: 그 밖 조건 표시가 기록 0행이라 검증 불가였음) + 선택 종목.
+        cgen: 작업을 시작한 회차 (자동 갱신 루프가 넘김 — STOP과 겹쳐 시작된 작업은 아무것도 하지 않음, G5)."""
+        if cgen is None:
+            cgen = self._cache_gen
         with self._lock:
             by_vol = list(self._sorted_tickers[:_FORECAST_TOPN])
             selected = self._last_detail_sym
         list_syms = [t.symbol for t in self._change_ranked(_FORECAST_TOPN)]
         in_set = set(list_syms)
-        cgen = self._cache_gen
         other_syms = [t.symbol for t in by_vol if t.symbol not in in_set]
         syms = list_syms + other_syms
         flags = [True] * len(list_syms) + [False] * len(other_syms)
@@ -1105,7 +1130,7 @@ class MiddleDataManager:
         if not syms or not self._forecaster.ok:
             return
         with ThreadPoolExecutor(max_workers=_FORECAST_WORKERS) as pool:
-            recs = list(pool.map(lambda s, f: self._forecast_one_safe(s, f) if cgen == self._cache_gen else None,
+            recs = list(pool.map(lambda s, f: self._forecast_one_safe(s, f, cgen) if cgen == self._cache_gen else None,
                                  syms, flags))        # STOP 뒤 남은 종목은 조회하지 않음 (F6)
         self._append_forecast_log([(s, r) for s, r in zip(syms, recs) if r is not None])
         cb = self._on_detail_ready_cb
@@ -1115,12 +1140,14 @@ class MiddleDataManager:
             except Exception:
                 pass
 
-    def _forecast_one_safe(self, symbol: str, in_list: bool) -> dict | None:
+    def _forecast_one_safe(self, symbol: str, in_list: bool, cgen: int | None = None) -> dict | None:
+        if cgen is None:
+            cgen = self._cache_gen   # 사용량 대기 전 회차 — 대기 중 STOP이면 쓰지 않음 (R3 — 기존: 대기 뒤 새 회차를 읽어 기록)
         rate_gate.defer_if_over_soft_cap()   # 이번 분 IP 사용량 1,900 이상 → 다음 분까지 대기 (2026-11-16)
         if rate_gate.remaining() > 0:   # 차단 중 — 조회하지 않음 (직전 판정 유지)
             return None
         try:
-            return self._forecast_one(symbol, in_list)
+            return self._forecast_one(symbol, in_list, cgen)
         except Exception as e:
             logging.warning("middle forecast %s: %s", symbol, e)
             return None
@@ -1162,9 +1189,10 @@ class MiddleDataManager:
         except OSError as e:
             logging.warning("middle forecast log: %s", e)
 
-    def _refresh_selected_forecast(self, symbol: str) -> None:
+    def _refresh_selected_forecast(self, symbol: str, cgen: int | None = None) -> None:
         """선택 종목 예고 — 마지막 판정이 최근 마감 5m 봉보다 이전이면 재계산 후 화면 갱신 콜백.
-        같은 5분 구간에 이미 계산했으면 생략 (판단 보류 종목을 30초마다 다시 조회하던 문제 — 2026-11-12)."""
+        같은 5분 구간에 이미 계산했으면 생략 (판단 보류 종목을 30초마다 다시 조회하던 문제 — 2026-11-12).
+        cgen: 클릭한 시점 회차 (request_selected가 넘김 — IP 사용량 대기 중 STOP이면 쓰지 않음, R3)."""
         cur = self.get_forecast(symbol)
         now_ms = int(time.time() * 1000)
         last_close = (now_ms - 60_000) // 300_000 * 300_000
@@ -1174,7 +1202,7 @@ class MiddleDataManager:
             if self._forecast_checked.get(symbol) == now_ms // 300_000:
                 return
         in_list = symbol in {t.symbol for t in self._change_ranked(_FORECAST_TOPN)}
-        self._forecast_one_safe(symbol, in_list)
+        self._forecast_one_safe(symbol, in_list, cgen)
         if self.get_forecast(symbol) is not None and symbol == self._last_detail_sym:   # 판단 보류도 화면 갱신
             cb = self._on_detail_ready_cb
             if cb is not None:
@@ -1182,6 +1210,21 @@ class MiddleDataManager:
                     cb(symbol)
                 except Exception:
                     pass
+
+    def _set_g8_inputs(self, ind: dict, missing: tuple = ()) -> None:
+        """(self._lock 안) STAGE2·STAGE3가 갱신한 종목의 엔진 G8 입력(_player_keys·_g8_missing)을 지금 값으로 다시 계산 —
+        Player 태그는 화면 Player 표시(get_player)와 같은 함수·같은 저장 값(_detect_player, R2). 롱숏을 _DERIV_FRESH_SEC 안에 받지 못했으면
+        None(Player 판정 데이터 미준비), 펀딩비·OI는 같은 기준(deriv_ready)으로 받지 못한 항목만 _g8_missing (G1·G2 — 기존: 상세 갱신 때만
+        계산해 엔진 고정 중 다른 종목은 클릭 때 값에 고정·한 번도 클릭하지 않은 종목은 클릭 직후 'Player 판정 데이터 미준비').
+        OI는 저장된 값이 실제 값으로 받은 시각(_oi_ts — 그 값을 쓴 조회 결과, R1). 엔진 종목은 STAGE2·3 대상이 아님 (엔진 입력 불변).
+        missing: 호출부 계산이 실제로 쓴 값 중 조회 실패 항목 (상세 갱신 — 그 사이 다른 조회가 성공해도 이 계산 값은 실패 값이므로 유지)."""
+        now = time.time()
+        if now - ind.get("_ls_ts", 0.0) <= _DERIV_FRESH_SEC:
+            ind["_player_keys"] = list(_detect_player(ind).keys)
+        else:
+            ind["_player_keys"] = None
+        ind["_g8_missing"] = tuple(k for k, ok in (("fr", now - ind.get("_fr_ts", 0.0) <= _DERIV_FRESH_SEC),
+                                                   ("oi", now - ind.get("_oi_ts", 0.0) <= _DERIV_FRESH_SEC)) if not ok or k in missing)
 
     def _start_job(self, name: str, target, *args) -> None:
         """주기 작업 스레드 시작 — 같은 작업이 아직 실행 중이면 건너뜀 (느린 응답·차단 중 겹침 방지, 2026-11-15)."""
@@ -1199,9 +1242,11 @@ class MiddleDataManager:
                     running.discard(name)
         threading.Thread(target=run, daemon=True).start()
 
-    def _refresh_spreads(self) -> None:
-        """전체 심볼 호가 스프레드 (ask−bid)/mid×100 표본 1개씩 추가 — 조회 실패 시 기존 표본 유지."""
-        cgen = self._cache_gen
+    def _refresh_spreads(self, cgen: int | None = None) -> None:
+        """전체 심볼 호가 스프레드 (ask−bid)/mid×100 표본 1개씩 추가 — 조회 실패 시 기존 표본 유지.
+        cgen: 작업을 시작한 회차 (자동 갱신 루프가 넘김, G5)."""
+        if cgen is None:
+            cgen = self._cache_gen
         rows = self._client.fetch_all_book_tickers()
         with self._lock:
             if cgen != self._cache_gen:
@@ -1270,11 +1315,25 @@ class MiddleDataManager:
         """마지막 OI 조회가 실제 값인지 (실패·이력 3개 미만이면 False — fetch_changes는 이때 0.0 반환)."""
         return getattr(self._oi_svc, "status", {}).get(symbol, (0.0, True))[1]
 
-    def _refresh_topn_scores(self, n: int = 100) -> None:
+    def _fetch_oi(self, symbol: str) -> tuple[float, float, bool, bool]:
+        """OI 조회와 이 조회의 성공 여부 — (10분 %, 1시간 %, 10분 실제 값, 1시간 실제 값).
+        같은 종목 조회(STAGE2·상세 갱신)를 잠금으로 줄 세워, 조회 직후 읽는 status가 이 조회 결과임을 보장 (R1 — 기존: 두 경로가 동시에
+        조회하면 다른 경로의 성공을 이 조회의 성공으로 읽음). 다른 종목 조회는 기다리지 않음."""
+        with self._lock:
+            lk = self._oi_locks.setdefault(symbol, threading.Lock())
+        with lk:
+            oi, oi_1h = self._oi_svc.fetch_changes(symbol)
+            ok = self._oi_ok(symbol)
+            ok_1h = ok and getattr(self._oi_svc, "ok_1h", {}).get(symbol, True)
+        return oi, oi_1h, ok, ok_1h
+
+    def _refresh_topn_scores(self, n: int = 100, cgen: int | None = None) -> None:
         """STAGE2: 상위 N개 심볼 L/S·FR·OI 병렬 갱신 (5스레드, ~15초).
         Sharp Rise·Decline 별점·필터 정확도 및 장 단계 실데이터화.
+        cgen: 작업을 시작한 회차 (자동 갱신 루프가 넘김 — 스레드 시작 전 STOP이면 아무것도 쓰지 않음, G5).
         """
-        cgen = self._cache_gen
+        if cgen is None:
+            cgen = self._cache_gen
         tickers = self._refresh_targets(n)
         self._refresh_funding_window()
 
@@ -1291,17 +1350,20 @@ class MiddleDataManager:
             try:
                 ls = self._ls_svc.fetch(sym)
                 fr = self._get_funding(sym)
-                oi, oi_1h = self._oi_svc.fetch_changes(sym)
+                oi, oi_1h, oi_ok, oi_1h_ok = self._fetch_oi(sym)
                 ind = dict(existing) if existing else self._simple_ind(ticker)
                 now_s = time.time()
                 # 조회 실패(None)면 값·성공 시각 모두 직전 그대로 — 성공 시각은 채점 가능 판정(ind_ready)에만 사용
                 if ls:
-                    ind["long_ratio"]   = ls.long_account_pct
+                    ind["long_ratio"]   = round(ls.long_account_pct, 2)   # 상세 갱신과 같은 자릿수 (R2)
                     ind["_ls_ts"]       = now_s
                 if fr:                                   # 저장 값 재사용(_get_funding)도 다음 정산 전까지 실제 값
                     ind["funding_rate"] = fr.funding_rate * 100.0
                     ind["_fr_ts"]       = now_s
-                ind["oi_change"] = oi
+                # 상세 갱신과 같은 자릿수 — 경로마다 저장 값·Player 태그가 달라지지 않게 (R2 — 기존: STAGE2만 원값). 실패 회차는 0.0
+                ind["oi_change"] = round(oi, 2)
+                ind["_oi_ts"]    = now_s if oi_ok else 0.0   # 이 값이 실제 OI인지 — 이 조회 결과로 기록 (R1)
+                ind["_oi_1h_ok"] = oi_1h_ok
                 ind["oi_change_1h"] = oi_1h   # Sharp rise OI 항목 (1시간, 부호 유지)
                 ind["_stage2_ready"] = True   # 청산 근접도 계산 조건 (_apply_liq)
                 with self._lock:
@@ -1317,14 +1379,16 @@ class MiddleDataManager:
                         merged.update({k: ind[k] for k in _STAGE2_FIELDS if k in ind})
                         ind = merged
                     _apply_liq(ind)
+                    self._set_g8_inputs(ind)   # 롱숏·FR·OI가 바뀜 → 엔진 G8 입력도 지금 값 (G1)
                     # 선택 종목의 WS 봉 마감 재계산(_on_kline_closed → _compute_detail)이 클릭 때 받은 롱숏·FR로
                     # 이 최신 값을 1분마다 되돌리고 '채점 보류'로 바꾸던 문제 (2026-11-29 F8) — 받은 항목마다 재계산 입력도 최신으로
                     # (P1: 기존 롱숏·FR 둘 다 받아야 갱신 → 하나만 받으면 클릭 때 값·수신 시각으로 되돌아감). OI는 이 회차 값 (ind와 같음)
                     d = self._deriv_cache.get(sym)
                     if d is not None:
                         o_fr, _, o_ls, _, o_ls_ts, o_fr_ts = d
-                        self._deriv_cache[sym] = (fr or o_fr, oi if self._oi_ok(sym) else None, ls or o_ls, oi_1h,
+                        self._deriv_cache[sym] = (fr or o_fr, oi if oi_ok else None, ls or o_ls, oi_1h,
                                                   now_s if ls else o_ls_ts, now_s if fr else o_fr_ts)
+                        self._deriv_oi[sym] = (now_s if oi_ok else 0.0, oi_1h_ok)
                     self._ind_cache[sym] = ind
             except Exception:
                 pass
@@ -1332,12 +1396,14 @@ class MiddleDataManager:
         with ThreadPoolExecutor(max_workers=_STAGE2_WORKERS) as pool:
             pool.map(_one, tickers)
 
-    def _refresh_topn_klines(self, n: int = 100) -> None:
+    def _refresh_topn_klines(self, n: int = 100, cgen: int | None = None) -> None:
         """STAGE3: 상위 N개 심볼 TF klines 병렬 갱신 (7스레드).
         TF정렬·ATR%·EMA·StochRSI·4TF별점·장 단계 실데이터화.
         갱신 TF: 1m·3m·5m·15m·1h·4h·1d (단기·일일 추세 — middle.analysis.trend)
+        cgen: 작업을 시작한 회차 (자동 갱신 루프가 넘김 — STOP 뒤 첫 완료 표시를 남기지 않음, G5).
         """
-        cgen = self._cache_gen
+        if cgen is None:
+            cgen = self._cache_gen
         tickers = self._refresh_targets(n)
         self._stage3_stale = False
 
@@ -1468,6 +1534,8 @@ class MiddleDataManager:
                 with self._lock:
                     if cgen != self._cache_gen:
                         return   # 조회 중 STOP — 비운 캐시에 옛 봉을 쓰지 않음 (F6)
+                    if sym == self._engine_sym:
+                        return   # 조회 중 엔진 고정 — 엔진 입력은 상세 갱신 값만 (STAGE2와 같음 · G1 엔진 G8 입력 보호)
                     if _has_newer(self._ohlcv_cache.get(sym, {}), bars):
                         return   # 수집 중 더 최신 봉이 반영됨 — 이번 STAGE3 결과로 되돌리지 않음
                     # 네트워크 대기 중 다른 단계가 갱신한 필드를 되돌리지 않도록
@@ -1478,6 +1546,7 @@ class MiddleDataManager:
                         merged.update({k: ind[k] for k in _STAGE3_FIELDS if k in ind})
                         ind = merged
                     _apply_liq(ind)   # 엔진 종목은 STAGE3 대상 아님 (함수 첫머리에서 제외)
+                    self._set_g8_inputs(ind)   # VSS·BPR·ATR이 바뀜 → Player 금지 조건도 지금 값 (G1)
                     self._ind_cache[sym] = ind
                     sym_cache = self._ohlcv_cache.setdefault(sym, {})
                     sym_cache.update(bars)
@@ -1503,7 +1572,7 @@ class MiddleDataManager:
             except Exception:
                 pass
 
-    def _on_ws_ticker_update(self, tickers: list) -> None:
+    def _on_ws_ticker_update(self, tickers: list, cgen: int | None = None) -> None:
         """WebSocket 1초 Push 수신 콜백.
         _tickers / _tkr_map / _sorted_tickers 갱신 → 소프트 UI 업데이트.
         5회(5초)마다 _rebuild_ranking_rows() 실행 (Sharp/4TF 모드 풀 갱신).
@@ -1511,10 +1580,12 @@ class MiddleDataManager:
         !miniTicker@arr는 변경된 심볼만 담으므로(실측 747개 중 메시지당 136~361개) 기존 목록에 병합한다.
         시작 시 REST(_refresh_tickers)가 채운 전체 목록을 유지하고, REST와 같은 기준으로
         TRADING 심볼만 남긴다(_get_trading_symbols 5분 캐시 — 거래정지·상장폐지 심볼 제거).
+        cgen: 연결을 만든 회차 (start_auto_refresh) — STOP 직후 늦게 처리된 메시지가 비운 목록을 일부 종목으로 채우지 않음 (G5).
         """
         if not tickers:
             return
-        cgen = self._cache_gen
+        if cgen is None:
+            cgen = self._cache_gen
         trading = self._client._get_trading_symbols()
         with self._lock:
             if cgen != self._cache_gen:
@@ -1546,18 +1617,22 @@ class MiddleDataManager:
             except Exception:
                 pass
 
-    def _on_kline_closed(self, symbol: str, tf: str, bar: OHLCVBar) -> None:
+    def _on_kline_closed(self, symbol: str, tf: str, bar: OHLCVBar, cgen: int | None = None) -> None:
         """WebSocket klines 봉 마감 콜백 — 마감 봉 최종값을 캐시에 즉시 접합 후 지표 재계산 (REST 없음).
+        cgen: 이 WS를 연결한 회차 (start_auto_refresh가 묶음 — STOP 뒤 늦게 전달된 봉은 버림, R4).
 
         캐시·파생 데이터가 없거나 봉이 이어지지 않으면(누락) REST 상세 갱신으로 보완.
         """
         with self._lock:
+            if cgen is not None and cgen != self._cache_gen:
+                return   # STOP 전에 연결한 WS가 늦게 전달한 봉 — 비운 캐시를 다시 채우지 않음 (R4)
             if symbol not in (self._engine_sym, self._last_detail_sym):
                 return
             cgen   = self._cache_gen
             cached = self._ohlcv_cache.get(symbol, {})
             cur    = cached.get(tf)
             deriv  = self._deriv_cache.get(symbol)
+            oi_meta = self._deriv_oi.get(symbol, (0.0, False))
             bars: dict | None = None
             if cur and deriv is not None and all(cached.get(t) for t in _DETAIL_TFS):
                 last = cur[-1]
@@ -1567,9 +1642,9 @@ class MiddleDataManager:
                     bars = dict(cached)
                     bars[tf] = cur[1:] + [bar]               # 봉 수 유지 — 지표 계산 창 불변
         if bars is None:
-            threading.Thread(target=self._refresh_detail, args=(symbol,), daemon=True).start()
+            threading.Thread(target=self._refresh_detail, args=(symbol, cgen), daemon=True).start()
             return
-        self._compute_detail(symbol, bars, *deriv, cgen=cgen)
+        self._compute_detail(symbol, bars, *deriv, cgen=cgen, oi_meta=oi_meta)
 
     def _refresh_tickers(self) -> None:
         cgen = self._cache_gen
@@ -1611,11 +1686,14 @@ class MiddleDataManager:
         (24h Ticker 모드는 get_all_ranked_by_change() 별도 사용)
         """
         with self._lock:
+            cgen = self._cache_gen
             # 거래량 정렬된 상위 200개 (기존: API 응답 순서 첫 200개 → 수정)
             tickers_snap = list(self._sorted_tickers[:200])
         use_macro = self._m4_use_macro()
         rows = [self._make_row(t, use_macro) for t in tickers_snap]
         with self._lock:
+            if cgen != self._cache_gen:
+                return   # 만드는 중 STOP — 비운 목록에 옛 행을 넣지 않음 (G5)
             self._ranking_rows = rows
 
     def get_all_ranked_by_change(self, limit: int = 100) -> list:
@@ -1697,9 +1775,11 @@ class MiddleDataManager:
             pass
         self._onboard_ok = ok
 
-    def _refresh_detail(self, symbol: str) -> None:
-        """선택 심볼 전체 지표 갱신 (REST)."""
-        cgen = self._cache_gen
+    def _refresh_detail(self, symbol: str, cgen: int | None = None) -> None:
+        """선택 심볼 전체 지표 갱신 (REST).
+        cgen: 요청한 시점 회차 (클릭·엔진 고정·봉 마감 보완이 넘김 — 스레드 시작 전 STOP이면 쓰지 않음, R3·R4)."""
+        if cgen is None:
+            cgen = self._cache_gen
         try:
             # OHLCV 7 TF 병렬 수집
             with ThreadPoolExecutor(max_workers=len(_DETAIL_TFS)) as ex:
@@ -1709,8 +1789,8 @@ class MiddleDataManager:
 
             # 파생 데이터
             fr  = self._get_funding(symbol)
-            oi, oi_1h = self._oi_svc.fetch_changes(symbol)
-            if not self._oi_ok(symbol):
+            oi, oi_1h, oi_ok, oi_1h_ok = self._fetch_oi(symbol)
+            if not oi_ok:
                 oi = None   # 조회 실패·이력 부족 — 실제 0%와 구분 (엔진 G8 '세력 매집' 보류)
             ls  = self._ls_svc.fetch(symbol)
             deriv_ts = time.time()   # 파생 데이터 조회 시각 — WS 봉 마감 재계산도 이 시각 기준 (재계산 시각 아님)
@@ -1719,6 +1799,7 @@ class MiddleDataManager:
                 if cgen != self._cache_gen:
                     return   # 조회 중 STOP — 비운 캐시에 옛 값을 쓰지 않음 (F6)
                 self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, deriv_ts, deriv_ts)
+                self._deriv_oi[symbol] = (deriv_ts if oi is not None else 0.0, oi_1h_ok)
                 # 단조 가드 — WS로 이미 반영된 더 최신 봉을 REST 응답(마감 직후 이전 봉까지)으로 되돌리지 않음
                 cached = self._ohlcv_cache.get(symbol, {})
                 for tf in _DETAIL_TFS:
@@ -1736,16 +1817,21 @@ class MiddleDataManager:
                 self._last_refresh_error_time = time.time()
             logging.warning("middle detail %s: %s", symbol, e)
             return
-        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok, cgen)
+        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok, cgen,
+                             oi_meta=(deriv_ts, oi_1h_ok))
 
     def _compute_detail(self, symbol: str, bars: dict, fr, oi, ls, oi_1h: float = 0.0,
                         ls_ts: float = 0.0, fr_ts: float = 0.0, bars_ok: bool = True,
-                        cgen: int | None = None) -> None:
+                        cgen: int | None = None, oi_meta: tuple | None = None) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
         oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · ls_ts·fr_ts: 롱숏·FR 수신 시각
         (STAGE2가 한 항목만 받으면 그 항목만 새 시각, P1).
         롱숏·FR·OI 조회 실패(None)면 값은 기존대로 50%·0%·0%, 롱숏·FR 성공 시각은 0 → 채점 보류.
-        엔진은 실패한 값을 쓰는 G8 금지 항목의 진입을 보류한다 (_player_keys None·_g8_missing)."""
+        엔진은 실패한 값을 쓰는 G8 금지 항목의 진입을 보류한다 (_player_keys None·_g8_missing).
+        oi_meta: (OI 실제 값 수신 시각, 1시간 OI 실제 값 여부) — 없으면 파생 캐시와 함께 기록한 값 (R1)."""
+        if oi_meta is None:
+            with self._lock:
+                oi_meta = self._deriv_oi.get(symbol, (0.0, False))
         try:
             # 지표 계산 (1h 기준)
             b1h  = bars.get("1h", [])
@@ -1804,6 +1890,8 @@ class MiddleDataManager:
 
             # 조회 실패한 엔진 G8 입력 — ProhibitionFilter가 이 값을 쓰는 금지 항목만 진입 보류 (2026-12-04)
             ind["_g8_missing"] = tuple(k for k, v in (("fr", fr), ("oi", oi)) if v is None)
+            ind["_oi_ts"]    = oi_meta[0] if oi is not None else 0.0   # 화면 OI 미수신·STAGE3 금지 재계산 기준 (R1)
+            ind["_oi_1h_ok"] = oi is not None and oi_meta[1]
             if not bars_ok:
                 ind["_data_ready"] = False   # 봉 조회 실패 — 엔진 '실시간 지표 미준비' 진입 보류·화면 준비 중 (다음 갱신에서 재조회)
 
@@ -1832,6 +1920,10 @@ class MiddleDataManager:
                     return   # 계산 중 STOP (F6)
                 if _has_newer(self._ohlcv_cache.get(symbol, {}), bars):
                     return   # 계산 중 더 최신 봉이 반영됨 — 그 결과 유지
+                if symbol != self._engine_sym:
+                    # 화면 종목 — STAGE2·3와 같은 정의·입력 (G1: 1분봉 마감 재계산이 오래된 롱숏·펀딩비로 키를 만들어
+                    # 매분 ✅·⛔가 번갈아 바뀌던 문제 · 반올림 저장 값 기준 통일). 엔진 종목은 위 계산 그대로 (엔진 입력 불변)
+                    self._set_g8_inputs(ind, ind["_g8_missing"])
                 self._ind_cache[symbol] = ind
                 self._ohlcv_cache[symbol] = bars
 
@@ -1911,7 +2003,7 @@ class MiddleDataManager:
                 "usd_b": round((tkr.volume_usdt / 1e9) if tkr else 0.0, 3),
             },
             # Player 태그 (내부용) — _player_keys: 절단 전 전체 키 (엔진 금지 조건)
-            #   상세 갱신에서만 생성 — 없으면 엔진은 Player 판정 데이터 미준비로 진입 보류
+            #   상세 갱신·STAGE2·STAGE3(_set_g8_inputs)가 생성 — 없으면 엔진은 Player 판정 데이터 미준비로 진입 보류
             #   (화면 표시 태그는 get_player 단일 정의 사용)
             "_player_keys": player_keys,
             # 롱숏·FR 조회 성공 시각 (실패 = 0 → 채점 보류, ind_ready) — 엔진 미사용

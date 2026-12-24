@@ -339,7 +339,7 @@ def test_f6_stop_during_first_load_starts_no_jobs():
     dm._refresh_tickers = lambda: setattr(dm, "_running", False)
     dm._fetch_onboard_map = lambda: None
     dm._start_job = lambda *a: jobs.append(a[0])
-    dm._refresh_spreads = lambda: jobs.append("spread")
+    dm._refresh_spreads = lambda *a: jobs.append("spread")   # 루프가 시작 회차를 넘김 (G5)
     dm._auto_refresh_loop(1)
     assert jobs == []
 

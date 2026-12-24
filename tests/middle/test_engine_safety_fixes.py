@@ -121,7 +121,8 @@ def test_2_backtest_input_without_keys_not_held():
 # ── 3·4 ───────────────────────────────────────────────────────
 def _loop_dm(monkeypatch):
     dm = MiddleDataManager()
-    dm._refresh_tickers = dm._refresh_spreads = lambda: None
+    dm._refresh_tickers = lambda: None
+    dm._refresh_spreads = lambda *a: None   # 루프가 시작 회차를 넘김 (G5)
     dm._start_job = lambda *a: None
     dm.request_selected = lambda s: None
     monkeypatch.setattr(dm_mod.rate_gate, "remaining", lambda: 0.0)

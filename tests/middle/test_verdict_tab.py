@@ -171,7 +171,7 @@ def test_ws_recompute_keeps_stage2_values_for_selected(monkeypatch, engine_pinne
 def test_reselect_within_cooldown_redraws_from_cache(dm):
     calls = []
     dm._on_detail_ready_cb = calls.append
-    dm._refresh_detail = lambda s: None
+    dm._refresh_detail = lambda s, *a: None
     dm._ind_cache["AUSDT"] = {"_data_ready": True}
     dm.request_selected("AUSDT")
     dm.request_selected("AUSDT")                                                # 3초 안 같은 종목 — 조회 생략·캐시로 다시 그림
