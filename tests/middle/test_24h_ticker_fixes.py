@@ -265,6 +265,7 @@ def _hdr_texts(monkeypatch, root, row, vol_rank):
     p._hdr_f = tk.Frame(root)
     p._sel_var = tk.StringVar(root, value=row[0])
     p._action_bar, p._assigned_sym = None, ""
+    p._sort_mode = "24h Ticker"   # 헤더 M4 문구가 Sort by 모드 방향 고정을 따름 (C1) — 24h는 양방향
     p._refresh_header()
     return [w.cget("text") for f in p._hdr_f.winfo_children() for w in f.winfo_children()]
 

@@ -74,7 +74,8 @@ def test_g1_viewed_symbol_follows_market_while_engine_pinned(mkt):
 
 def test_g1_failed_then_recovered_inputs(mkt):
     dm, mk, v = mkt
-    _cycle(dm)
+    v.ls = None
+    _cycle(dm)                                                # STAGE2도 롱숏 실패 — 클릭 때 유지할 값 없음 (A2)
     dm._last_detail_sym = B
     v.ls = v.fr = None
     dm._refresh_detail(B)                                     # 클릭 때 롱숏·펀딩비 조회 실패
@@ -154,6 +155,7 @@ def _hdr(monkeypatch, root, age_sec):
     monkeypatch.setattr(_ctx, "_data_mgr", _HdrDM(row, int((time.time() - age_sec) * 1000)))
     p = MiddlePanel.__new__(MiddlePanel)
     p._hdr_f, p._sel_var, p._action_bar, p._assigned_sym = tk.Frame(root), tk.StringVar(root, B), None, ""
+    p._sort_mode = "24h Ticker"                               # 양방향 모드 (C1 방향 고정 없음)
     p._refresh_header()
     return [w.cget("text") for f in p._hdr_f.winfo_children() for w in f.winfo_children()]
 

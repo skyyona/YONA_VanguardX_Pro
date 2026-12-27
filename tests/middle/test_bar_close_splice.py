@@ -77,7 +77,9 @@ def test_parse_klines_drops_last_element():
 # ── WS 마감 봉 접합 ────────────────────────────────────────────────────
 
 def test_ws_closed_bar_is_spliced_keeping_window(monkeypatch):
-    """이어지는 마감 봉 → 해당 TF 끝에 접합·맨 앞 1개 제거(봉 수 불변), 다른 TF 그대로, REST 없음."""
+    """이어지는 마감 봉 → 해당 TF 끝에 접합·맨 앞 1개 제거(봉 수 불변), 다른 TF 그대로, REST 없음.
+    캐시 30봉 = 갱신 경로 봉 수(상한 31 − 진행 중 1)로 맞춤 — 상한보다 짧은 목록은 제거하지 않음 (A1, test_middle_7_fixes)."""
+    monkeypatch.setitem(_dm_mod._KLINES_LIMITS, "1m", 31)
     dm = _dm()
     log = _capture(dm)
     old = dm._ohlcv_cache["AUSDT"]

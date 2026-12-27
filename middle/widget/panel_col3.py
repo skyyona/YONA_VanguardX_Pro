@@ -29,7 +29,9 @@ from middle.col3_analysis_panels.comprehensive_analysis.recommended_leverage imp
 from middle.col3_analysis_panels.player_detection.energy_balance import EnergyBalance
 from middle.analysis.newlisted_lifecycle import lifecycle_summary
 from middle.analysis.tag_detector import TagDetector
-from middle.analysis.number_text import digits_vs
+from middle.analysis.number_text import digits_vs, signed
+from bottom_engine.constants import _FR_THRESHOLD
+from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, MODE_CONFIG
 from middle.col1_ranking.ranking.sharp_rise_scorer import SharpRiseScorer
 from middle.col1_ranking.ranking.sharp_decline_scorer import SharpDeclineScorer
 from middle.analysis.trend import trend_text
@@ -88,7 +90,7 @@ class _Col3Mixin:
             info = get_ticker_info(sym)
             chg      = info[0] if info else 0.0
             vol_rank = info[1] if info else 999
-            chg_txt  = f"  {chg:+.2f}%"
+            chg_txt  = f"  {signed(chg, 2)}%"
             chg_col  = POSITIVE if chg > 0 else (NEGATIVE if chg < 0 else DIM_TEXT)
 
             left = tk.Frame(self._hdr_f, bg=DARK_PANEL)
@@ -115,6 +117,12 @@ class _Col3Mixin:
             # 봉 수신 멈춤 — 옛 15m RSI·EMA로 만든 '롱 대기·상승 진행'을 현재 신호처럼 두지 않음 (3열 '갱신 대기'와 같은 기준, G3).
             # 1열 행(get_row)은 그대로 (1열 확정)
             tf_text, tf_color, phase, phase_color = "⏸ 갱신 대기", ORANGE, "——", DIM_TEXT
+        elif tf_text[:1] in ("▲", "▼") and self._sort_mode in MODE_CONFIG:
+            # 모드 방향 고정(G0)으로 엔진이 받지 않는 방향은 '롱 대기·숏 대기'로 쓰지 않음 (C1 — 3열 엔진 판단 '숏 전용 모드'와 같은 기준).
+            # 1열 행(get_row)은 그대로 (1열 확정)
+            bias = get_mode_config(self._sort_mode).direction_bias
+            if (tf_text[0] == "▲" and bias == "short_only") or (tf_text[0] == "▼" and bias == "long_only"):
+                tf_text, tf_color = ("— 숏 전용" if bias == "short_only" else "— 롱 전용"), DIM_TEXT
 
         left = tk.Frame(self._hdr_f, bg=DARK_PANEL)
         left.pack(side="left", padx=16)
@@ -294,7 +302,7 @@ class _Col3Mixin:
             _h24p = ind.get("high_24h_pct", 0.0)
             _dd = -_h24p / (100.0 + _h24p) * 100.0 if _h24p > -100.0 else 0.0   # 고점 대비 (가격 예고·종합분석과 같은 부호)
             lines += [(_lc_lbl, _lc_col, ("Segoe UI", 8, "bold"), 6),
-                      (f"   24h {ind.get('price_change_pct', 0.0):+.1f}%  고점 대비 {_dd:+.1f}%  VSS {ind.get('vss', 1.0):.2f}",
+                      (f"   24h {signed(ind.get('price_change_pct', 0.0), 1)}%  고점 대비 {signed(_dd, 1)}%  VSS {ind.get('vss', 1.0):.2f}",
                        DIM_TEXT, ("Consolas", 7), 6)]
         return [("box", bg, tuple(lines))]
 
@@ -514,7 +522,9 @@ class _Col3Mixin:
         fra = FundingRatePanel.from_rate(fr, lev, h)
         # 숫자·지불 문구·게이지 같은 색 (Player 'FR-' 라이트 그린·'FR+ 과열' 주황과 같은 계열, D5 — 기존 숫자 빨강·게이지 초록)
         col = (ORANGE if fr > 0 else LIGHT_GREEN) if fra.grade[:2] in ("압박", "과열") else ACCENT_BLUE   # 등급과 같은 판정
-        fr_txt = f"{fr:+.3f}%" if fr == 0 or abs(fr) >= 0.0005 else "0.001% 미만"                # 기존 '-0.000%'
+        # 엔진 펀딩비 금지 기준(±0.20%)과 같아 보이지 않는 자릿수 (B1 — 기존 0.2004%(막힘)·0.2000%(통과) 모두 '+0.200%')
+        fr_txt = (f"{fr:+.{digits_vs(fr, _FR_THRESHOLD, -_FR_THRESHOLD, digits=3)}f}%" if fr == 0 or abs(fr) >= 0.0005
+                  else "0.001% 미만")                                                       # 기존 '-0.000%'
         # 지불 방향 — 부호 그대로 (FR > 0 롱이 지불·숏이 수취, D4 — 기존 0.05 기준 '롱 비용/숏 비용/중립', 종합분석은 0.03 기준)
         payer = "롱 지불" if fr > 0 else ("숏 지불" if fr < 0 else "지불 없음")
         g = FundingRatePanel.GAUGE_MAX
@@ -599,10 +609,14 @@ class _Col3Mixin:
         """ATR·FR·롱숏으로 추정한 청산 거리 — 엔진 G8 청산 근접 금지(common_liq)와 같은 값·같은 기준(liq_safe)으로 표시 (D2).
         기존: 1.0% 미만만 ⚠, 양쪽 거리 차이 0.3만 보는 '근접!' — 엔진이 막는 거리(예 2.40% < 3.20%)도 경고 없음."""
         max_d = LiquidationProximityPanel.GAUGE_MAX_PCT
+        vals = (abs(ind.get("liq_long_pct", -2.0)), abs(ind.get("liq_short_pct", 2.0)))
+        # 거리·기준 같은 자릿수 — 반올림으로 '-3.00% ⚠'와 '엔진 금지 < 3.00%'처럼 보이지 않게 (B1, 판정은 원래 값)
+        ld = (max(digits_vs(v, gates["liq_safe"], digits=2) for v in vals)
+              if gates and gates["common_liq"] and not hold else 2)
         if gates is None:
             basis, basis_col = "엔진 모드 아님", DIM_TEXT
         elif gates["common_liq"]:
-            basis, basis_col = f"엔진 금지 < {gates['liq_safe']:.2f}% (G8)", ACCENT_BLUE
+            basis, basis_col = f"엔진 금지 < {gates['liq_safe']:.{ld}f}% (G8)", ACCENT_BLUE
         else:
             basis, basis_col = "엔진 청산 근접 금지 꺼짐", DIM_TEXT
         specs = [self._row(self._seg("청산 근접도 (추정)", DIM_TEXT, ("Segoe UI", 8, "bold")),
@@ -612,12 +626,10 @@ class _Col3Mixin:
         if hold:
             specs.append(("label", f"  {hold} — 추정 보류", ORANGE, ("Segoe UI", 7), 8, 0))
             return specs
-        for name, name_col, sign, val in (("↓ 롱", NEGATIVE, "-", ind.get("liq_long_pct", -2.0)),
-                                          ("↑ 숏", POSITIVE, "+", ind.get("liq_short_pct", 2.0))):
-            d = abs(val)
+        for name, name_col, sign, d in (("↓ 롱", NEGATIVE, "-", vals[0]), ("↑ 숏", POSITIVE, "+", vals[1])):
             blocked = bool(gates and gates["common_liq"] and d < gates["liq_safe"])   # ProhibitionFilter와 같은 비교
             # 추정 범위 0.5~5.0% 끝값은 '이하·이상' (기존: 5% 넘는 값도 '+5.0%')
-            txt = f"{sign}{d:.2f}%" + (" 이상" if d >= max_d else " 이하" if d <= 0.5 else "") + (" ⚠" if blocked else "")
+            txt = f"{sign}{d:.{ld}f}%" + (" 이상" if d >= max_d else " 이하" if d <= 0.5 else "") + (" ⚠" if blocked else "")
             specs.append(("liq", name, name_col, min(d / max_d, 1.0), NEGATIVE if blocked else ACCENT_BLUE,   # 기존 #1A2A1A: 대비 1.01:1로 안 보임 (D5)
                           txt, NEGATIVE if blocked else DIM_TEXT))
         return specs
@@ -1048,8 +1060,8 @@ class _Col3Mixin:
                    else ORANGE if head.startswith("⚡") else DIM_TEXT)
             ft = fc["feats"]
             sub = "" if ft is None else (
-                f"{datetime.fromtimestamp(fc['t'] / 1000):%H:%M} 판정 · 24h {ft['r24']:+.1f}% · "
-                f"고점 대비 {ft['dd_high']:+.1f}% · OI 4h {ft['oi4h']:+.1f}%")
+                f"{datetime.fromtimestamp(fc['t'] / 1000):%H:%M} 판정 · 24h {signed(ft['r24'], 1)}% · "
+                f"고점 대비 {signed(ft['dd_high'], 1)}% · OI 4h {signed(ft['oi4h'], 1)}%")
             if sub and fc["status"]:
                 sub += f" · {fc['status']}"
         specs = [
@@ -1250,11 +1262,11 @@ class _Col3Mixin:
                                                ("Consolas", 8, "bold"), anchor="w"), pady=(2, 1)))
                 sc = res["scores"]
                 if rise:
-                    lines = [f"숏쏠림 {res['sr']:.0f}%(+{sc['sr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
+                    lines = [f"숏쏠림 {res['sr']:.0f}%(+{sc['sr']})  FR {signed(res['fr'], 3)}%(+{sc['fr']})",
                              f"OI(1h) {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
                              f"Player{'✅' if res['has_rise_tag'] else '—'}(+{sc['player']})"]
                 else:
-                    lines = [f"롱쏠림 {res['lr']:.0f}%(+{sc['lr']})  FR {res['fr']:+.3f}%(+{sc['fr']})",
+                    lines = [f"롱쏠림 {res['lr']:.0f}%(+{sc['lr']})  FR {signed(res['fr'], 3)}%(+{sc['fr']})",
                              f"OI(1h) {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})  VSS {res['vss']:.2f}(+{sc['vss']})  "
                              f"Player{'✅' if res['has_decline_tag'] else '—'}(+{sc['player']})"]
                 out += self._detail_rows(lines)
@@ -1367,7 +1379,7 @@ class _Col3Mixin:
                 sc = res["scores"]
                 out += self._detail_rows([
                     f"Volume Surge VSS {res['vss']:.2f}(+{sc['surge']})  OI 1h Momentum {self._oi1h_txt(sym, res['oi'])}(+{sc['oi']})",
-                    f"Price Velocity 24h {res['chg']:+.2f}%(+{sc['velocity']})  FR 숏 쏠림 {res['fr']:+.3f}%(+{sc['funding']})",
+                    f"Price Velocity 24h {signed(res['chg'], 2)}%(+{sc['velocity']})  FR 숏 쏠림 {signed(res['fr'], 3)}%(+{sc['funding']})",
                 ])
         elif mode == "Pending Listing":
             # 상장 예정 종목 목록 모드 — 선택된 종목(이전 Sort by에서 고른 종목)은 이 모드의 분석 대상이 아님
@@ -1454,7 +1466,7 @@ class _Col3Mixin:
         # 24h 변화·VSS·OI(1h)는 위 선정 근거 줄과 같은 값 — 근거 줄이 없을 때(대상 아님·자격 미달)만 한 줄로 (V2: 전략 줄이 화면 밖으로 잘림)
         _nl_row = self._nl_rows.get(sym)
         if _nl_row is None or not self._calc_newlist_score(sym, _nl_row)["qualified"]:
-            specs += self._detail_rows([f"24h 변화 {_pchg:+.1f}%  고점 대비 {_dd:+.1f}%  VSS {ind.get('vss', 1.0):.1f}"
+            specs += self._detail_rows([f"24h 변화 {signed(_pchg, 1)}%  고점 대비 {signed(_dd, 1)}%  VSS {ind.get('vss', 1.0):.1f}"
                                         f"  OI(1h) {self._oi1h_txt(sym, ind.get('oi_change_1h', 0.0))}"])
         return specs
 

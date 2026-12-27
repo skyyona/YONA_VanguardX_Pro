@@ -12,3 +12,8 @@ def digits_vs(value: float, *limits: float, digits: int) -> int:
                and (round(value, d) < round(x, d)) == (value < x) for x in limits):
             return d
     return 6
+
+
+def signed(value: float, digits: int) -> str:
+    """부호 붙은 숫자 글자 — 0으로 반올림되는 음수를 '-0.0'으로 쓰지 않음 (D1, OI 표시 S4와 같은 + 0.0 방식)."""
+    return f"{round(value, digits) + 0.0:+.{digits}f}"

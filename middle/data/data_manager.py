@@ -97,7 +97,7 @@ from middle.data.ohlcv_data import OHLCVData
 from middle.data.funding_rate_data import FundingRateFetcher
 from middle.data.open_interest_data import OpenInterestFetcher
 from middle.data.longshort_data import LongShortFetcher
-from middle.models import OHLCVBar, SymbolTicker, FundingRateData
+from middle.models import OHLCVBar, SymbolTicker, FundingRateData, LongShortData
 from middle.analysis.forecast import compute_features, Forecaster, INSUFFICIENT_TEXT, log_path as forecast_log_path
 # M4 준비(1열) = 엔진 M4Entry와 같은 G2 RSI 함수·같은 모드 설정(use_macro) — 엔진 모듈은 중단을 import하지 않음(순환 없음)
 from bottom_engine.strategy.rsi_divergence import calc_rsi_series
@@ -106,7 +106,7 @@ from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_
 from bottom_engine.engine_core.sl_calculator import SLCalculator
 from bottom_engine.models import PositionSide, ProhibitionFlags
 from bottom_engine.prohibition_settings.prohibition_filter import ProhibitionFilter
-from bottom_engine.constants import _LIQ_GAUGE_MAX
+from bottom_engine.constants import _FR_THRESHOLD, _LIQ_GAUGE_MAX
 
 from middle.col3_analysis_panels.technical_analysis.rsi import RSI
 from middle.col3_analysis_panels.technical_analysis.bpr import BPR
@@ -789,7 +789,22 @@ class MiddleDataManager:
         def _g8(flags: ProhibitionFlags, is_long: bool) -> str | None:
             r = ProhibitionFilter.check(flags, PositionSide.LONG if is_long else PositionSide.SHORT, ind,
                                         days_listed=days, sl_used=sl_used)
-            return f"{r.reason.split(' — ')[0].replace('Player Detection ', '')} (G8)" if r.blocked else None
+            if not r.blocked:
+                return None
+            why = r.reason.split(' — ')[0].replace('Player Detection ', '')
+            side = "롱" if is_long else "숏"
+            # 엔진 문구 숫자(청산 거리 소수 2자리·FR 3자리)가 반올림으로 기준과 같아 보이지 않게 (B1 — 기존 '3.00% < liq_safe 3.00%').
+            # 판정은 엔진 그대로, 같은 값·기준을 비교가 드러나는 자릿수로만 다시 씀 (G4·G2 F4와 같은 방식)
+            if why.startswith(f"{side} 청산가 근접도 "):
+                v = abs(ind.get("liq_long_pct", -99.0) if is_long else ind.get("liq_short_pct", 99.0))
+                safe = min(sl_used, _LIQ_GAUGE_MAX * 0.95)
+                d = digits_vs(v, safe, digits=2)
+                why = f"{side} 청산가 근접도 {v:.{d}f}% < liq_safe {safe:.{d}f}%"
+            elif why.startswith("FR "):
+                fr = ind.get("funding_rate", 0.0)
+                d = digits_vs(fr, _FR_THRESHOLD if is_long else -_FR_THRESHOLD, digits=3)
+                why = f"FR {fr:+.{d}f}% {why.split('% ', 1)[1]}"
+            return f"{why} (G8)"
 
         atr = float(ind.get("atr_pct", 0.0))
         atr_lo, atr_hi = self.engine_atr_band(mode)
@@ -1456,7 +1471,13 @@ class MiddleDataManager:
                 b5m_w = b5m[-_VWAP_ATR5M_BARS:]   # VWAP·5m ATR% 창 (상세 갱신과 같음)
 
                 # ── 지표 계산 ────────────────────────────────
-                atr    = AtrPercent.calculate(b1h) if b1h              else 2.0
+                if b1h:
+                    atr = AtrPercent.calculate(b1h)
+                else:
+                    # 상장 2시간 안이라 1h 봉이 아직 없음 → 상세 갱신과 같은 0.0 (B2 — 기존 2.0으로 청산 추정·엔진 G8 판정이
+                    # 상세 갱신(엔진 종목 경로)과 달라 3열 ⛔가 1분마다 생겼다 사라짐). 1h 조회 실패는 기존대로 2.0 (V4)
+                    ob = self._onboard_map.get(sym, 0)
+                    atr = 0.0 if ob and now_ms - ob < 2 * _TF_MS["1h"] else 2.0
                 atr_5m = AtrPercent.calculate(b5m_w) if len(b5m_w) >= 15  else 0.0
                 ema = EMAAlignment.calculate(b1h) if b1h else None
                 vwap_r = VWAP.calculate(b5m_w or b1h) if (b5m_w or b1h) else None
@@ -1640,7 +1661,9 @@ class MiddleDataManager:
                     return                                   # 이미 반영된 봉
                 if bar.open_time == last.close_time + 1:
                     bars = dict(cached)
-                    bars[tf] = cur[1:] + [bar]               # 봉 수 유지 — 지표 계산 창 불변
+                    # 갱신 경로(REST)와 같은 봉 수 — 꽉 찬 목록만 가장 오래된 봉을 뺌 (A1 — 기존 cur[1:]: 상장 초기처럼 상한보다
+                    # 짧은 목록도 실제 첫 봉을 버려 REST보다 1봉 적은 창으로 StochRSI·거시 계산)
+                    bars[tf] = (cur + [bar])[-(_KLINES_LIMITS[tf] - 1):]
         if bars is None:
             threading.Thread(target=self._refresh_detail, args=(symbol, cgen), daemon=True).start()
             return
@@ -1798,7 +1821,17 @@ class MiddleDataManager:
             with self._lock:
                 if cgen != self._cache_gen:
                     return   # 조회 중 STOP — 비운 캐시에 옛 값을 쓰지 않음 (F6)
-                self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, deriv_ts, deriv_ts)
+                ls_ts, ls_reused = deriv_ts, False
+                if ls is None and symbol != self._engine_sym:
+                    # 롱숏만 조회 실패 — 180초 안에 받은 값(STAGE2·직전 상세 갱신)과 그 수신 시각 유지 (A2 — STAGE2 조회 실패 규칙 P1과
+                    # 같음, 기존: 몇 초 전 STAGE2 값을 버리고 '미수신'). 엔진 종목은 그대로 진입 보류 (엔진 입력 규칙 불변)
+                    cur = self._ind_cache.get(symbol) or {}
+                    if cur.get("_ls_ts", 0.0) and deriv_ts - cur["_ls_ts"] <= _DERIV_FRESH_SEC:
+                        lr = cur.get("long_ratio", 50.0)
+                        ls = LongShortData(symbol=symbol, long_account_pct=lr, short_account_pct=100.0 - lr,
+                                           long_short_ratio=lr / (100.0 - lr) if lr < 100.0 else 0.0, timestamp=0)
+                        ls_ts, ls_reused = cur["_ls_ts"], True
+                self._deriv_cache[symbol] = (fr, oi, ls, oi_1h, ls_ts, deriv_ts)
                 self._deriv_oi[symbol] = (deriv_ts if oi is not None else 0.0, oi_1h_ok)
                 # 단조 가드 — WS로 이미 반영된 더 최신 봉을 REST 응답(마감 직후 이전 봉까지)으로 되돌리지 않음
                 cached = self._ohlcv_cache.get(symbol, {})
@@ -1817,18 +1850,19 @@ class MiddleDataManager:
                 self._last_refresh_error_time = time.time()
             logging.warning("middle detail %s: %s", symbol, e)
             return
-        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, deriv_ts, deriv_ts, bars_ok, cgen,
-                             oi_meta=(deriv_ts, oi_1h_ok))
+        self._compute_detail(symbol, bars, fr, oi, ls, oi_1h, ls_ts, deriv_ts, bars_ok, cgen,
+                             oi_meta=(deriv_ts, oi_1h_ok), ls_reused=ls_reused)
 
     def _compute_detail(self, symbol: str, bars: dict, fr, oi, ls, oi_1h: float = 0.0,
                         ls_ts: float = 0.0, fr_ts: float = 0.0, bars_ok: bool = True,
-                        cgen: int | None = None, oi_meta: tuple | None = None) -> None:
+                        cgen: int | None = None, oi_meta: tuple | None = None, ls_reused: bool = False) -> None:
         """봉·파생 데이터로 상세 지표 계산 후 캐시 반영 — REST 갱신·WS 봉 마감 접합 공용.
         oi: 10분 OI 변화율 · oi_1h: 1시간 OI 변화율 (Sharp rise OI 항목) · ls_ts·fr_ts: 롱숏·FR 수신 시각
         (STAGE2가 한 항목만 받으면 그 항목만 새 시각, P1).
         롱숏·FR·OI 조회 실패(None)면 값은 기존대로 50%·0%·0%, 롱숏·FR 성공 시각은 0 → 채점 보류.
         엔진은 실패한 값을 쓰는 G8 금지 항목의 진입을 보류한다 (_player_keys None·_g8_missing).
-        oi_meta: (OI 실제 값 수신 시각, 1시간 OI 실제 값 여부) — 없으면 파생 캐시와 함께 기록한 값 (R1)."""
+        oi_meta: (OI 실제 값 수신 시각, 1시간 OI 실제 값 여부) — 없으면 파생 캐시와 함께 기록한 값 (R1).
+        ls_reused: 롱숏 조회 실패로 180초 안 값을 다시 쓴 계산 (A2) — 그 사이 이 종목이 엔진 종목이 되면 쓰지 않음."""
         if oi_meta is None:
             with self._lock:
                 oi_meta = self._deriv_oi.get(symbol, (0.0, False))
@@ -1920,6 +1954,8 @@ class MiddleDataManager:
                     return   # 계산 중 STOP (F6)
                 if _has_newer(self._ohlcv_cache.get(symbol, {}), bars):
                     return   # 계산 중 더 최신 봉이 반영됨 — 그 결과 유지
+                if ls_reused and symbol == self._engine_sym:
+                    return   # 다시 쓴 롱숏으로 계산하는 중 엔진 고정 — 엔진 입력은 고정이 시작한 엔진 상세 갱신 값만 (A2, 엔진 규칙 불변)
                 if symbol != self._engine_sym:
                     # 화면 종목 — STAGE2·3와 같은 정의·입력 (G1: 1분봉 마감 재계산이 오래된 롱숏·펀딩비로 키를 만들어
                     # 매분 ✅·⛔가 번갈아 바뀌던 문제 · 반올림 저장 값 기준 통일). 엔진 종목은 위 계산 그대로 (엔진 입력 불변)

@@ -675,8 +675,10 @@ class _Col1Mixin:
                     _lo, _hi = _vol_band
                     if _atr > _hi:
                         _grade_txt, _grade_col = f"▲ >{_hi:.1f}% 진입 차단", ORANGE
-                    elif _atr < _lo:
+                    elif 0 < _atr < _lo:   # ATR 0 이하는 엔진 G4가 건너뜀 (m4_entry·3열 엔진 판단과 같은 조건) — '진입 차단' 아님 (C2)
                         _grade_txt, _grade_col = f"▼ <{_lo:.2f}% 진입 차단", DIM_TEXT
+                    elif _atr <= 0:
+                        _grade_txt, _grade_col = "— ATR 0 · G4 생략", DIM_TEXT
                     else:
                         _grade_txt, _grade_col = f"✓ 범위 안 {_lo:.2f}~{_hi:.1f}%", POSITIVE
 

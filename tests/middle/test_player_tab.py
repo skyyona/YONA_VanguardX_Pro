@@ -110,6 +110,7 @@ def test_detail_ls_fail_player_keys_none(env):
     dm._refresh_detail("AUSDT")
     assert isinstance(dm._ind_cache["AUSDT"]["_player_keys"], list)
     feed.update(ls=None, fr=_fr(0.0))
+    now[0] += 181                                                    # 직전 롱숏이 180초 넘게 지남 — 유지할 값 없음 (A2)
     dm._refresh_detail("AUSDT")
     ind = dm._ind_cache["AUSDT"]
     assert ind["_player_keys"] is None                               # 수정 전: [] (기본값 50%로 만든 키 → G8 통과)
