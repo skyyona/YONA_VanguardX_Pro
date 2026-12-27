@@ -32,6 +32,7 @@ except ImportError:
         OPEN = "open"
     _HAS_ENGINE = False
 
+from bottom_engine.constants import _K_EXIT_LONG_DEFAULT, _K_EXIT_SHORT_DEFAULT
 try:
     from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config as _get_mode_cfg
 except ImportError:
@@ -100,6 +101,10 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         self._lev_var   = tk.IntVar(value=10)
         self._sl_var       = tk.DoubleVar(value=_BASE_SL)
         self._trail_var    = tk.DoubleVar(value=_BASE_TRAIL)
+        # 전략 팝업 Stoch RSI 스크롤바 (5m K, 5 단위) — 진입 허용 한도·익절 기준선, 모드 선택 시 저장값 복원 (_set_k_vars)
+        self._k_vars: dict[str, tk.IntVar] = {
+            "k_long_entry":  tk.IntVar(value=40), "k_long_exit":  tk.IntVar(value=80),
+            "k_short_entry": tk.IntVar(value=60), "k_short_exit": tk.IntVar(value=20)}
         self._strategy_btn  : tk.Button | None = None
         self._strategy_msg  : tk.Label  | None = None
         self._funds_lev_btn : tk.Button | None = None
@@ -352,6 +357,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         if StrategyLoader is None:
             return
         loaded = StrategyLoader.load(sort_mode)
+        self._set_k_vars(sort_mode, loaded)
         if loaded is None:
             return
         self._funds_var.set(int(loaded.funds_pct))
@@ -364,6 +370,41 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                 self._prohibited_vars[k].set(bool(v))
             else:
                 self._prohibited_vars[k] = tk.BooleanVar(value=bool(v))
+
+    def _set_k_vars(self, sort_mode: str, loaded) -> None:
+        """전략 모드의 Stoch RSI 스크롤바 값 — 저장값, 없으면 엔진 기본값(모드 G_K 한도·익절 80/20).
+        방향이 막힌 쪽(모드 값 ±999)은 스크롤바를 그리지 않으므로 5~95로 맞춘 값만 둠."""
+        cfg = _get_mode_cfg(sort_mode)
+        vals = {
+            "k_long_entry":  loaded.k_long_entry  if loaded is not None and loaded.k_long_entry  is not None else cfg.k_long_max,
+            "k_short_entry": loaded.k_short_entry if loaded is not None and loaded.k_short_entry is not None else cfg.k_short_min,
+            "k_long_exit":   loaded.k_long_exit   if loaded is not None else _K_EXIT_LONG_DEFAULT,
+            "k_short_exit":  loaded.k_short_exit  if loaded is not None else _K_EXIT_SHORT_DEFAULT,
+        }
+        for key, v in vals.items():
+            self._k_vars[key].set(int(round(min(95.0, max(5.0, float(v))))))
+
+    def _k_params(self, sort_mode: str) -> dict:
+        """스크롤바 값 → 전략 파라미터 키 (방향이 막힌 쪽 진입 한도는 None = 모드 기본값)."""
+        bias = _get_mode_cfg(sort_mode).direction_bias
+        g = lambda k: float(self._k_vars[k].get())
+        return {"k_long_entry":  None if bias == "short_only" else g("k_long_entry"),
+                "k_short_entry": None if bias == "long_only"  else g("k_short_entry"),
+                "k_long_exit":   g("k_long_exit"),
+                "k_short_exit":  g("k_short_exit")}
+
+    def _k_invalid(self, sort_mode: str) -> str:
+        """잘못된 스크롤바 조합 문구 (없으면 "") — 롱은 진입 한도 < 익절, 숏은 진입 한도 > 익절
+        (아니면 진입 직후 익절 조건과 겹침). 방향이 막힌 쪽은 보지 않음."""
+        bias = _get_mode_cfg(sort_mode).direction_bias
+        g = lambda k: self._k_vars[k].get()
+        if bias != "short_only" and g("k_long_entry") >= g("k_long_exit"):
+            return (f"롱: 진입 허용 한도(K ≤ {g('k_long_entry')})가 익절 기준선({g('k_long_exit')})보다 "
+                    f"작아야 합니다")
+        if bias != "long_only" and g("k_short_entry") <= g("k_short_exit"):
+            return (f"숏: 진입 허용 한도(K ≥ {g('k_short_entry')})가 익절 기준선({g('k_short_exit')})보다 "
+                    f"커야 합니다")
+        return ""
 
     # ══════════════════════════════════════════════════════════════
     # 전략 설정 & 백테스팅 팝업창 (단일 페이지)
@@ -379,6 +420,11 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                 "현재 포지션이 열려 있어 전략을 재설정할 수 없습니다.\n"
                 "포지션 청산 후 재시도하세요.")
             return
+        _k_err = self._k_invalid(sort_mode)
+        if _k_err:
+            from tkinter import messagebox as _mb
+            _mb.showwarning("Stoch RSI 설정 확인", _k_err + "\n\n스크롤바 값을 조정한 뒤 다시 확정해 주세요.")
+            return
         funds, lev, sl, trail = self._current_params()
         prohibited = {k: v.get() for k, v in self._prohibited_vars.items()}
         _saved       = StrategyLoader.load(sort_mode) if StrategyLoader is not None else None
@@ -387,7 +433,8 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                                 "sl": sl, "trail": trail,
                                 "use_macro": self._use_macro_var.get(),
                                 "prohibited": prohibited,
-                                "m4_rsi_vol_mult": _m4_rsi_vm}
+                                "m4_rsi_vol_mult": _m4_rsi_vm,
+                                **self._k_params(sort_mode)}
         self._applied_sort_mode = sort_mode
         self._strategy_ready = True
         self._strategy_msg.configure(

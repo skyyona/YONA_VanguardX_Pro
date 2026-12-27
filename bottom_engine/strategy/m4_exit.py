@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from bottom_engine.constants import _PROFIT_TRIGGER_PCT
+from bottom_engine.constants import _PROFIT_TRIGGER_PCT, _K_EXIT_LONG_DEFAULT, _K_EXIT_SHORT_DEFAULT
 
 
 @dataclass
@@ -78,15 +78,18 @@ class M4Exit:
         close: float,
         k_prev: float,
         k_cur: float,
+        k_exit_long: float = _K_EXIT_LONG_DEFAULT,
+        k_exit_short: float = _K_EXIT_SHORT_DEFAULT,
     ) -> ExitDecision:
+        # k_exit_long·k_exit_short: 전략 팝업 '익절' 5m K 기준선 (StrategyParams.k_long_exit·k_short_exit)
         if side == "LONG":
             return _eval_long(
                 phase, entry_price, sl_pct, trail_pct,
-                trail_ref, profit_trigger, hi, lo, close, k_prev, k_cur,
+                trail_ref, profit_trigger, hi, lo, close, k_prev, k_cur, k_exit_long,
             )
         return _eval_short(
             phase, entry_price, sl_pct, trail_pct,
-            trail_ref, profit_trigger, hi, lo, close, k_prev, k_cur,
+            trail_ref, profit_trigger, hi, lo, close, k_prev, k_cur, k_exit_short,
         )
 
 
@@ -96,7 +99,7 @@ def _eval_long(
     phase: int, entry: float, sl_pct: float, trail_pct: float,
     trail_ref: float, profit_trigger: float,
     hi: float, lo: float, close: float,
-    k_prev: float, k_cur: float,
+    k_prev: float, k_cur: float, k_exit: float,
 ) -> ExitDecision:
     R = entry * sl_pct / 100.0
 
@@ -108,8 +111,8 @@ def _eval_long(
         # [A-4] Phase1→2: bar.high ≥ entry+R
         new_phase = 2 if (R > 0 and hi >= entry + R) else 1
         new_sl    = entry if new_phase == 2 else sl_p1
-        # [A-5] K80 하향 돌파 익절 (Phase2 전환 없을 때만, BEP 이상에서만)
-        if new_phase == 1 and k_prev >= 80.0 and k_cur < 80.0 and close >= entry:
+        # [A-5] K 익절 기준선(기본 80) 하향 돌파 익절 (Phase2 전환 없을 때만, BEP 이상에서만)
+        if new_phase == 1 and k_prev >= k_exit and k_cur < k_exit and close >= entry:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=1.0, new_phase=1)
         return ExitDecision(new_phase=new_phase, new_sl=new_sl)
 
@@ -128,7 +131,7 @@ def _eval_long(
                 new_sl=entry,
             )
         # [A-5] K80 하향 돌파 익절 (PARTIAL 미충족 시에만 체크)
-        if k_prev >= 80.0 and k_cur < 80.0:
+        if k_prev >= k_exit and k_cur < k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=1.0, new_phase=1)
         return ExitDecision(new_phase=2, new_sl=entry)
 
@@ -143,14 +146,14 @@ def _eval_long(
         if lo <= trail_sl:
             return ExitDecision(reason="TRAIL", exit_price=trail_sl, qty_ratio=0.5, new_phase=1)
         # [A-5][P8][P10] TRAIL 없을 때만 K80 체크
-        if k_prev >= 80.0 and k_cur < 80.0:
+        if k_prev >= k_exit and k_cur < k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=0.5, new_phase=1)
         return ExitDecision(new_phase=3, new_trail_ref=new_trail, new_sl=trail_sl)
     else:
         # [P10] profit_trigger 미달 — BEP SL 유지
         if lo <= entry:
             return ExitDecision(reason="BEP-SL", exit_price=entry, qty_ratio=0.5, new_phase=1)
-        if k_prev >= 80.0 and k_cur < 80.0:
+        if k_prev >= k_exit and k_cur < k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=0.5, new_phase=1)
         return ExitDecision(new_phase=3, new_sl=entry)
 
@@ -161,7 +164,7 @@ def _eval_short(
     phase: int, entry: float, sl_pct: float, trail_pct: float,
     trail_ref: float, profit_trigger: float,
     hi: float, lo: float, close: float,
-    k_prev: float, k_cur: float,
+    k_prev: float, k_cur: float, k_exit: float,
 ) -> ExitDecision:
     R = entry * sl_pct / 100.0
 
@@ -173,8 +176,8 @@ def _eval_short(
         # [A-4] Phase1→2: bar.low ≤ entry−R
         new_phase = 2 if (R > 0 and lo <= entry - R) else 1
         new_sl    = entry if new_phase == 2 else sl_p1
-        # [A-5] K20 상향 돌파 익절 (Phase2 전환 없을 때만, BEP 이하에서만)
-        if new_phase == 1 and k_prev <= 20.0 and k_cur > 20.0 and close <= entry:
+        # [A-5] K 익절 기준선(기본 20) 상향 돌파 익절 (Phase2 전환 없을 때만, BEP 이하에서만)
+        if new_phase == 1 and k_prev <= k_exit and k_cur > k_exit and close <= entry:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=1.0, new_phase=1)
         return ExitDecision(new_phase=new_phase, new_sl=new_sl)
 
@@ -193,7 +196,7 @@ def _eval_short(
                 new_sl=entry,
             )
         # [A-5] K20 상향 돌파 익절 (PARTIAL 미충족 시에만 체크)
-        if k_prev <= 20.0 and k_cur > 20.0:
+        if k_prev <= k_exit and k_cur > k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=1.0, new_phase=1)
         return ExitDecision(new_phase=2, new_sl=entry)
 
@@ -208,14 +211,14 @@ def _eval_short(
         if hi >= trail_sl:
             return ExitDecision(reason="TRAIL", exit_price=trail_sl, qty_ratio=0.5, new_phase=1)
         # [A-5][P8][P10] TRAIL 없을 때만 K20 체크
-        if k_prev <= 20.0 and k_cur > 20.0:
+        if k_prev <= k_exit and k_cur > k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=0.5, new_phase=1)
         return ExitDecision(new_phase=3, new_trail_ref=new_trail, new_sl=trail_sl)
     else:
         # [P10] profit_trigger 미달 — BEP SL 유지
         if hi >= entry:
             return ExitDecision(reason="BEP-SL", exit_price=entry, qty_ratio=0.5, new_phase=1)
-        if k_prev <= 20.0 and k_cur > 20.0:
+        if k_prev <= k_exit and k_cur > k_exit:
             return ExitDecision(reason="KD-EXIT", exit_price=close, qty_ratio=0.5, new_phase=1)
         return ExitDecision(new_phase=3, new_sl=entry)
 

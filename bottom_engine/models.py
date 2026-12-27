@@ -4,6 +4,7 @@ bottom/models.py
 """
 from __future__ import annotations
 
+from bottom_engine.constants import _K_EXIT_LONG_DEFAULT, _K_EXIT_SHORT_DEFAULT
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -67,6 +68,11 @@ class StrategyParams:
     mmr:            float            = 0.004  # [C-2] 유지증거금률 — liq_safe 산출용 (실거래 get_mmr 주입)
     m4_rsi_vol_mult:   float         = 1.5    # G1 거래량 확인 배수 (진입봉 vol ≥ avg × mult)
     phase1_timeout_bars: int         = 0      # Phase1 Time-out (5m봉 수, 0=비활성)
+    # 전략 팝업 Stoch RSI 스크롤바 (5m K) — 진입 허용 한도(G_K, None=모드 기본값)·익절 기준선(KD-EXIT)
+    k_long_entry:  float | None      = None   # 롱 진입 허용: 다이버전스 때 K ≤ 이 값
+    k_short_entry: float | None      = None   # 숏 진입 허용: 다이버전스 때 K ≥ 이 값
+    k_long_exit:   float             = _K_EXIT_LONG_DEFAULT    # 롱 익절: K가 이 값 하향 돌파
+    k_short_exit:  float             = _K_EXIT_SHORT_DEFAULT   # 숏 익절: K가 이 값 상향 돌파
 
     @classmethod
     def from_applied_params(cls, d: dict, sort_mode: str = "24h Ticker") -> "StrategyParams":
@@ -80,6 +86,10 @@ class StrategyParams:
         p.use_macro      = bool(d.get("use_macro", True))
         p.m4_rsi_vol_mult    = float(d.get("m4_rsi_vol_mult", 1.5))
         p.phase1_timeout_bars = int(d.get("phase1_timeout_bars", 0))
+        p.k_long_entry  = None if d.get("k_long_entry")  is None else float(d["k_long_entry"])
+        p.k_short_entry = None if d.get("k_short_entry") is None else float(d["k_short_entry"])
+        p.k_long_exit   = float(d.get("k_long_exit",  _K_EXIT_LONG_DEFAULT))
+        p.k_short_exit  = float(d.get("k_short_exit", _K_EXIT_SHORT_DEFAULT))
         return p
 
 

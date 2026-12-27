@@ -29,6 +29,10 @@ class StrategyLoader:
             "prohibition":        params.prohibition.to_dict(),
             "use_macro":          params.use_macro,
             "m4_rsi_vol_mult":    params.m4_rsi_vol_mult,
+            "k_long_entry":       params.k_long_entry,
+            "k_short_entry":      params.k_short_entry,
+            "k_long_exit":        params.k_long_exit,
+            "k_short_exit":       params.k_short_exit,
         }
         _save_raw(data)
 
@@ -48,6 +52,11 @@ class StrategyLoader:
         p.prohibition = ProhibitionFlags.from_dict(raw.get("prohibition", {}))
         p.use_macro          = bool(raw.get("use_macro", True))
         p.m4_rsi_vol_mult    = float(raw.get("m4_rsi_vol_mult", 1.5))
+        # 스크롤바 값 — 저장 전 파일은 키가 없음 → 진입 한도 None(모드 기본값)·익절 기본 80/20 (기존 동작 그대로)
+        p.k_long_entry  = None if raw.get("k_long_entry")  is None else float(raw["k_long_entry"])
+        p.k_short_entry = None if raw.get("k_short_entry") is None else float(raw["k_short_entry"])
+        p.k_long_exit   = float(raw.get("k_long_exit",  p.k_long_exit))
+        p.k_short_exit  = float(raw.get("k_short_exit", p.k_short_exit))
         return p
 
     @staticmethod

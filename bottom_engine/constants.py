@@ -30,6 +30,9 @@ _FR_THRESHOLD           = 0.20
 _NEW_DAYS_MIN           = 14
 # 청산 근접도 게이지 최대 거리 (%) — liquidation_proximity.py GAUGE_MAX_PCT 동기화
 _LIQ_GAUGE_MAX          = 5.0
+# 5m Stoch RSI K 익절 기준선 기본값 — 전략 팝업 '익절' 스크롤바 처음 값 (롱 하향 돌파·숏 상향 돌파, 기존 고정값)
+_K_EXIT_LONG_DEFAULT    = 80.0
+_K_EXIT_SHORT_DEFAULT   = 20.0
 
 # ── 청산 근접도 계산 파라미터 ─────────────────────────────────────────────────
 # ATR 대비 청산 구간 기본 배수 — liquidation_proximity.py BASE_MULTIPLIER 동기화

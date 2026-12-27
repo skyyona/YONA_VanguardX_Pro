@@ -7,7 +7,7 @@ M4 진입 판정 — 실거래·백테스트 공용 단일 소스.
   G4.  ATR% 범위 필터 (cfg.atr_min ~ cfg.atr_max, ablation >= 6)
   G5.  거래량 배수 필터 (cfg.volume_mult, ablation >= 6)
   G6.  Sort by 품질 등급 필터 (cfg.quality_grade_req, ablation >= 6)
-  G_K. tf5 K값 범위 게이트 (cfg.k_long_max / cfg.k_short_min, ablation >= 6)
+  G_K. tf5 K값 범위 게이트 (전략 팝업 '진입 허용 한도', 없으면 모드 k_long_max / k_short_min — k_entry_limits, ablation >= 6)
   G_ema. macro_ema 거시 EMA 방향 게이트 (EMA5 vs EMA50, ablation >= 6)
   G1.  Stoch RSI 다이버전스 (tf5.div == "bull"/"bear")
          불리시 다이버전스: 5m 가격 저저점 + Stoch RSI K 고저점 (롱)
@@ -44,7 +44,7 @@ ind_data 표준 키:
 from __future__ import annotations
 
 from bottom_engine.models import PositionSide, StrategyParams
-from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config
+from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, k_entry_limits
 from bottom_engine.prohibition_settings.prohibition_filter import ProhibitionFilter
 from bottom_engine.engine_core.sl_calculator import SLCalculator
 from bottom_engine.engine_core.quality_grader import QualityGrader
@@ -105,10 +105,11 @@ class M4Entry:
         # ── G_K: tf5 K값 범위 게이트 (ablation >= 6) ────────────
         if ablation >= 6:
             _k5 = float(ind_data.get("tf5", {}).get("k", 50.0))
-            if is_long and _k5 > cfg.k_long_max:
-                return False, f"G_K: tf5 K={_k5:.1f} > {cfg.k_long_max:.0f} — 과매수 진입 차단"
-            if not is_long and _k5 < cfg.k_short_min:
-                return False, f"G_K: tf5 K={_k5:.1f} < {cfg.k_short_min:.0f} — 과매도 진입 차단"
+            _k_long_max, _k_short_min = k_entry_limits(params)
+            if is_long and _k5 > _k_long_max:
+                return False, f"G_K: tf5 K={_k5:.1f} > {_k_long_max:.0f} — 과매수 진입 차단"
+            if not is_long and _k5 < _k_short_min:
+                return False, f"G_K: tf5 K={_k5:.1f} < {_k_short_min:.0f} — 과매도 진입 차단"
 
         # ── G_ema: macro_ema 거시 EMA 방향 게이트 (ablation >= 6) ─
         if ablation >= 6 and cfg.macro_ema:

@@ -382,8 +382,8 @@ class BacktestRunner:
                             _consecutive_losses = 0
                         in_long = False; phase = 1; trail_ref = 0.0
                         continue
-                    # K80-5M: 5m K 80 하향 돌파 청산
-                    if _k5m_prev_bar >= 80.0 and _k5m_cur < 80.0:
+                    # K80-5M: 5m K 익절 기준선(기본 80) 하향 돌파 청산
+                    if _k5m_prev_bar >= params.k_long_exit and _k5m_cur < params.k_long_exit:
                         cost = cls._cost(_leff, _fund("long", bar.close_time))
                         pnl  = (close - entry_price) / entry_price * 100.0 * _leff - cost
                         _pnl_usdt_val = round(params.portfolio_usdt * params.funds_pct / 100.0 * pnl / 100.0, 4)
@@ -471,6 +471,7 @@ class BacktestRunner:
                         close=close,
                         k_prev=_k5m_prev_bar,
                         k_cur=_k5m_cur,
+                        k_exit_long=params.k_long_exit,
                     )
                     if dec.reason:
                         cost = cls._cost(_leff, _fund("long", bar.close_time))
@@ -533,8 +534,8 @@ class BacktestRunner:
                             _consecutive_losses = 0
                         in_short = False; phase = 1; trail_ref = 0.0
                         continue
-                    # K20-5M: 5m K 20 상향 돌파 청산
-                    if _k5m_prev_bar <= 20.0 and _k5m_cur > 20.0:
+                    # K20-5M: 5m K 익절 기준선(기본 20) 상향 돌파 청산
+                    if _k5m_prev_bar <= params.k_short_exit and _k5m_cur > params.k_short_exit:
                         cost = cls._cost(_leff, _fund("short", bar.close_time))
                         pnl  = (entry_price - close) / entry_price * 100.0 * _leff - cost
                         _pnl_usdt_val = round(params.portfolio_usdt * params.funds_pct / 100.0 * pnl / 100.0, 4)
@@ -622,6 +623,7 @@ class BacktestRunner:
                         close=close,
                         k_prev=_k5m_prev_bar,
                         k_cur=_k5m_cur,
+                        k_exit_short=params.k_short_exit,
                     )
                     if dec.reason:
                         cost = cls._cost(_leff, _fund("short", bar.close_time))

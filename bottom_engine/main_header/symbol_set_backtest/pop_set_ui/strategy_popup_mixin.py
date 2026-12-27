@@ -17,6 +17,11 @@ from bottom_engine.backtest.backtest_runner import BacktestRunner
 TF_KEYS = ["1m", "3m", "5m", "15m"]
 
 _BASE_SL    = 2.5
+# 전략 탭 Stoch RSI 스크롤바 — 진입 허용 범위·익절 감시 범위·현재 설정값 색, 막대 높이(px)
+_K_ENTRY_ZONE = "#16324A"
+_K_EXIT_ZONE  = "#3E3812"
+_K_HANDLE     = "#DADADA"
+_K_SLIDER_H   = 110
 _BASE_TRAIL = 1.5
 _HAS_BACKTEST = True
 
@@ -95,7 +100,7 @@ class StrategyPopupMixin:
             return
 
         win = tk.Toplevel(self)
-        win.title(f"🧠  {sym} — M4 진입 전략 (Stoch RSI 다이버전스 + 15m RSI 50) 설정 및 백테스팅")
+        win.title(f"🧠  {sym} — M4 진입 전략 (Stoch RSI 수동) 설정 및 백테스팅")
         win.configure(bg=DARK_BG)
         win.geometry("1320x640")
         win.minsize(1200, 560)
@@ -286,7 +291,7 @@ class StrategyPopupMixin:
                       "font": ("Segoe UI", 8)}
 
         tab1_btn = tk.Button(tab_bar_f,
-                             text="  📋  M4 진입 전략 설정  (Stoch RSI 다이버전스 + 15m RSI 50)  ",
+                             text="  📋  M4 진입 전략 설정  (Stoch RSI 수동)  ",
                              relief="flat", padx=10, pady=6,
                              cursor="arrow", state="disabled",
                              **_TAB_DIS)
@@ -472,32 +477,6 @@ class StrategyPopupMixin:
                          font=("Segoe UI", 8, "bold")).pack(
                              side="left", padx=6)
 
-            def _cond_row(parent: tk.Frame, icon: str, icon_col: str,
-                          cond: str, cond_col: str, desc: str) -> None:
-                rw = tk.Frame(parent, bg=DARK_PANEL, pady=4)
-                rw.pack(fill="x")
-                tk.Label(rw, text=f"  {icon}",
-                         bg=DARK_PANEL, fg=icon_col,
-                         font=("Segoe UI", 9)).pack(side="left", padx=(8, 4))
-                tk.Label(rw, text=cond,
-                         bg=DARK_PANEL, fg=cond_col,
-                         font=("Consolas", 8, "bold")).pack(side="left")
-                tk.Label(rw, text=f"  ({desc})",
-                         bg=DARK_PANEL, fg=DIM_TEXT,
-                         font=("Segoe UI", 7)).pack(side="left")
-
-            def _state_row(parent: tk.Frame, cond: str,
-                           result: str, res_col: str) -> None:
-                rw = tk.Frame(parent, bg=DARK_PANEL, pady=3)
-                rw.pack(fill="x")
-                tk.Label(rw, text=f"  ●  {cond}",
-                         bg=DARK_PANEL, fg=DIM_TEXT,
-                         font=("Segoe UI", 7),
-                         width=24, anchor="w").pack(side="left", padx=(8, 2))
-                tk.Label(rw, text=result,
-                         bg=DARK_PANEL, fg=res_col,
-                         font=("Segoe UI", 7, "bold")).pack(side="left")
-
             SORT_OPTIONS = ["24h Ticker", "Sharp rise", "Sharp decline",
                             "Volatility", "4TF Optimization", "Newly Listed"]
 
@@ -543,7 +522,7 @@ class StrategyPopupMixin:
             # ── Sort by 사이드바 ────────────────────────────────────
             sb_hdr = tk.Frame(sortby_col, bg=DARK_HEADER, pady=6)
             sb_hdr.pack(fill="x")
-            tk.Label(sb_hdr, text="  Sort by  항목",
+            tk.Label(sb_hdr, text="  전략 모드",
                      bg=DARK_HEADER, fg=ACCENT_BLUE,
                      font=("Segoe UI", 8, "bold")).pack(anchor="w")
 
@@ -580,7 +559,6 @@ class StrategyPopupMixin:
                     _extra += "  |  EMA 거시"
                 info_lbl.configure(
                     text=(f"ℹ️   [{mode}]  {_bias_str}"
-                          f"  |  K롱<{cfg.k_long_max:.0f} · K숏>{cfg.k_short_min:.0f}"
                           f"  |  ATR {_atr_min_eff_s:.1f}~{cfg.atr_max:.1f}%{_extra}"))
                 _render_strategy_cols(mode)
                 if _auto_filter_refresh_ref[0] is not None:
@@ -597,6 +575,39 @@ class StrategyPopupMixin:
                               command=lambda o=opt: _select_sort_item(o))
                 b.pack(fill="x", pady=1)
                 sort_btns[opt] = b
+
+            # ── 롱/숏 Stoch RSI 스크롤바 한 쌍 (왼쪽 진입 허용 한도 · 오른쪽 익절) ──
+            def _k_pair(col: tk.Frame, side: str) -> None:
+                is_long = (side == "long")
+                ent_var = self._k_vars["k_long_entry" if is_long else "k_short_entry"]
+                ext_var = self._k_vars["k_long_exit"  if is_long else "k_short_exit"]
+                pair = tk.Frame(col, bg=DARK_BG)
+                pair.pack(fill="both", expand=True)
+                warn = tk.Label(col, text="", bg=DARK_BG, fg=NEGATIVE, font=("Segoe UI", 7, "bold"))
+                warn.pack(fill="x")
+                cap: dict = {}
+
+                def _changed() -> None:
+                    e, x = ent_var.get(), ext_var.get()
+                    if is_long:
+                        cap["ent"].configure(text=f"다이버전스 발생 시\nK ≤ {e} 이면 롱 진입")
+                        cap["ext"].configure(text=f"K가 {x} 위(▒)에서\n{x} 아래로 내려오면 → 롱 익절")
+                    else:
+                        cap["ent"].configure(text=f"다이버전스 발생 시\nK ≥ {e} 이면 숏 진입")
+                        cap["ext"].configure(text=f"K가 {x} 아래(▒)에서\n{x} 위로 올라오면 → 숏 익절")
+                    bad = (e >= x) if is_long else (e <= x)
+                    warn.configure(text=(("⚠ 진입 허용 한도는 익절 기준선보다 " + ("작아야" if is_long else "커야")
+                                          + " 합니다 — 확정·백테스팅 불가") if bad else ""))
+                    if _auto_filter_refresh_ref[0] is not None:
+                        _auto_filter_refresh_ref[0]()
+
+                cap["ent"] = self._vertical_k_slider(pair, "진입 허용 한도", ent_var,
+                                                     zone_above=not is_long, zone_col=_K_ENTRY_ZONE,
+                                                     on_change=_changed)
+                cap["ext"] = self._vertical_k_slider(pair, "익절", ext_var,
+                                                     zone_above=is_long, zone_col=_K_EXIT_ZONE,
+                                                     on_change=_changed)
+                _changed()
 
             # ── 롱/숏 전략 내용 렌더링 (Sort by 모드별) ────────────
             def _render_strategy_cols(mode: str) -> None:
@@ -624,52 +635,7 @@ class StrategyPopupMixin:
                              font=("Segoe UI", 9, "bold"),
                              justify="center").pack(anchor="center", expand=True)
                 else:
-                    _sec_hdr(long_col, "M4 진입 조건  (모두 충족 시 롱 엔진 활성)")
-                    _cond_row(long_col, "▶", POSITIVE,
-                              "Stoch RSI 불리시 다이버전스", POSITIVE,
-                              "5m 가격 저저점 + K 고저점  [G1]")
-                    _cond_row(long_col, "▶", POSITIVE,
-                              "15m  K > D  |  spread ≥ 2", POSITIVE,
-                              "G2 — 15m 롱 추세 합의")
-
-                    _sec_hdr(long_col, "모드별 추가 필터")
-                    _cond_row(long_col, "▶", POSITIVE,
-                              f"ATR  {cfg.atr_min:.1f}%~{cfg.atr_max:.1f}%", POSITIVE,
-                              "G4 — ATR% 범위 필터")
-                    _cond_row(long_col,
-                              "▶" if cfg.volume_mult else "ℹ",
-                              POSITIVE if cfg.volume_mult else DIM_TEXT,
-                              f"거래량 ≥ {cfg.volume_mult:.1f}×" if cfg.volume_mult else "G5 거래량 미적용",
-                              POSITIVE if cfg.volume_mult else DIM_TEXT,
-                              f"G5 — volume_mult={cfg.volume_mult:.1f}" if cfg.volume_mult else "이 모드는 거래량 필터 없음")
-                    _cond_row(long_col,
-                              "▶" if cfg.quality_grade_req else "ℹ",
-                              POSITIVE if cfg.quality_grade_req else DIM_TEXT,
-                              f"품질 등급 ≥ {cfg.quality_grade_req}" if cfg.quality_grade_req else "G6 등급 미적용",
-                              POSITIVE if cfg.quality_grade_req else DIM_TEXT,
-                              f"G6 — quality_grade_req={cfg.quality_grade_req}" if cfg.quality_grade_req else "이 모드는 등급 필터 없음")
-                    _cond_row(long_col, "▶", POSITIVE,
-                              f"롱 K ≤ {cfg.k_long_max:.0f}", POSITIVE,
-                              "G_K — 롱 진입 허용 최대 K값")
-                    _cond_row(long_col,
-                              "▶" if cfg.macro_ema else "ℹ",
-                              POSITIVE if cfg.macro_ema else DIM_TEXT,
-                              "EMA5 > EMA50" if cfg.macro_ema else "G_ema 미적용",
-                              POSITIVE if cfg.macro_ema else DIM_TEXT,
-                              "G_ema — 1h EMA 상승 방향 확인" if cfg.macro_ema else "이 모드는 EMA 필터 없음")
-
-                    _sec_hdr(long_col, "익절 조건")
-                    _cond_row(long_col, "◀", NEGATIVE,
-                              "5m  K ≥ 80 → 80 하향 돌파", NEGATIVE,
-                              "5m K 80선 하향 돌파 시 즉시 익절  (K80-5M)")
-
-                    _sec_hdr(long_col, "엔진 상태 전환")
-                    _state_row(long_col, "Stoch RSI 다이버전스 + G1 + G2 충족",
-                               "→  롱 진입", POSITIVE)
-                    _state_row(long_col, "G1 또는 G2 미충족",
-                               "→  롱 엔진 대기", DIM_TEXT)
-                    _state_row(long_col, "15m K<D 베어 추세 감지",
-                               "→  롱 엔진 잠금", NEGATIVE)
+                    _k_pair(long_col, "long")
 
                 # ── 숏 포지션 컬럼 ──────────────────────────────────
                 col_hdr_r = tk.Frame(short_col, bg=SHORT_HDR_BG, pady=6)
@@ -688,52 +654,7 @@ class StrategyPopupMixin:
                              font=("Segoe UI", 9, "bold"),
                              justify="center").pack(anchor="center", expand=True)
                 else:
-                    _sec_hdr(short_col, "M4 진입 조건  (모두 충족 시 숏 엔진 활성)")
-                    _cond_row(short_col, "▶", NEGATIVE,
-                              "Stoch RSI 베어리시 다이버전스", NEGATIVE,
-                              "5m 가격 고고점 + K 저고점  [G1]")
-                    _cond_row(short_col, "▶", NEGATIVE,
-                              "15m  K < D  |  spread ≥ 2", NEGATIVE,
-                              "G2 — 15m 숏 추세 합의")
-
-                    _sec_hdr(short_col, "모드별 추가 필터")
-                    _cond_row(short_col, "▶", NEGATIVE,
-                              f"ATR  {cfg.atr_min:.1f}%~{cfg.atr_max:.1f}%", NEGATIVE,
-                              "G4 — ATR% 범위 필터")
-                    _cond_row(short_col,
-                              "▶" if cfg.volume_mult else "ℹ",
-                              NEGATIVE if cfg.volume_mult else DIM_TEXT,
-                              f"거래량 ≥ {cfg.volume_mult:.1f}×" if cfg.volume_mult else "G5 거래량 미적용",
-                              NEGATIVE if cfg.volume_mult else DIM_TEXT,
-                              f"G5 — volume_mult={cfg.volume_mult:.1f}" if cfg.volume_mult else "이 모드는 거래량 필터 없음")
-                    _cond_row(short_col,
-                              "▶" if cfg.quality_grade_req else "ℹ",
-                              NEGATIVE if cfg.quality_grade_req else DIM_TEXT,
-                              f"품질 등급 ≥ {cfg.quality_grade_req}" if cfg.quality_grade_req else "G6 등급 미적용",
-                              NEGATIVE if cfg.quality_grade_req else DIM_TEXT,
-                              f"G6 — quality_grade_req={cfg.quality_grade_req}" if cfg.quality_grade_req else "이 모드는 등급 필터 없음")
-                    _cond_row(short_col, "▶", NEGATIVE,
-                              f"숏 K ≥ {cfg.k_short_min:.0f}", NEGATIVE,
-                              "G_K — 숏 진입 허용 최소 K값")
-                    _cond_row(short_col,
-                              "▶" if cfg.macro_ema else "ℹ",
-                              NEGATIVE if cfg.macro_ema else DIM_TEXT,
-                              "EMA5 < EMA50" if cfg.macro_ema else "G_ema 미적용",
-                              NEGATIVE if cfg.macro_ema else DIM_TEXT,
-                              "G_ema — 1h EMA 하락 방향 확인" if cfg.macro_ema else "이 모드는 EMA 필터 없음")
-
-                    _sec_hdr(short_col, "익절 조건")
-                    _cond_row(short_col, "◀", POSITIVE,
-                              "5m  K ≤ 20 → 20 상향 돌파", POSITIVE,
-                              "5m K 20선 상향 돌파 시 즉시 익절  (K20-5M)")
-
-                    _sec_hdr(short_col, "엔진 상태 전환")
-                    _state_row(short_col, "Stoch RSI 다이버전스 + G1 + G2 충족",
-                               "→  숏 진입", NEGATIVE)
-                    _state_row(short_col, "G1 또는 G2 미충족",
-                               "→  숏 엔진 대기", DIM_TEXT)
-                    _state_row(short_col, "15m K>D 불리시 추세 감지",
-                               "→  숏 엔진 잠금", POSITIVE)
+                    _k_pair(short_col, "short")
 
             # ── [W2] 초기 선택값: 하단이 마지막으로 확정한 Sort by 모드 ──
             #    중단 1열의 랭킹 모드와는 무관하게 동작한다.
@@ -746,6 +667,16 @@ class StrategyPopupMixin:
             # ── 하단 공지 바 ─────────────────────────────────────────
             notice = tk.Frame(tab1_frame, bg="#1A1008", pady=6)
             notice.pack(fill="x", side="bottom")
+            # ── 스크롤바 범례 (공지 바 위) ──────────────────────────
+            legend = tk.Frame(tab1_frame, bg=DARK_PANEL, pady=3)
+            legend.pack(fill="x", side="bottom")
+            leg_row = tk.Frame(legend, bg=DARK_PANEL)
+            leg_row.pack(anchor="center")
+            for _sw, _txt in ((_K_ENTRY_ZONE, "진입 허용 범위"), (_K_EXIT_ZONE, "익절 감시 범위"),
+                              (_K_HANDLE, "현재 설정값")):
+                tk.Label(leg_row, text="  ", bg=_sw).pack(side="left", padx=(10, 3))
+                tk.Label(leg_row, text=_txt, bg=DARK_PANEL, fg=DIM_TEXT,
+                         font=("Segoe UI", 7)).pack(side="left")
             tk.Label(notice,
                      text="⚡  동시 거래 절대 금지  —  "
                           "M4 조건 미충족 시 양쪽 엔진 모두 대기",
@@ -830,8 +761,11 @@ class StrategyPopupMixin:
                 _auto_row("G6 등급",
                           f"≥{cfg_ban.quality_grade_req}" if cfg_ban.quality_grade_req else "미적용",
                           ACCENT_BLUE if cfg_ban.quality_grade_req else DIM_TEXT)
+                _bk = self._k_params(cur_mode)   # 전략 탭 '진입 허용 한도' 스크롤바 값 (막힌 방향 = None)
                 _auto_row("G_K 롱/숏",
-                          f"롱K≤{cfg_ban.k_long_max:.0f}  /  숏K≥{cfg_ban.k_short_min:.0f}",
+                          (f"롱K≤{_bk['k_long_entry']:.0f}" if _bk["k_long_entry"] is not None else "롱 차단")
+                          + "  /  "
+                          + (f"숏K≥{_bk['k_short_entry']:.0f}" if _bk["k_short_entry"] is not None else "숏 차단"),
                           ACCENT_BLUE)
                 _auto_row("G_ema",
                           "EMA방향 ON" if cfg_ban.macro_ema else "미적용",
@@ -904,6 +838,10 @@ class StrategyPopupMixin:
 
         # ── 백테스팅 실행 ─────────────────────────────────────────
         def _do_backtest() -> None:
+            _k_err = self._k_invalid(_selected_sort_ref[0])
+            if _k_err:
+                status_lbl.configure(text=f"  {_k_err}  ", fg=NEGATIVE)
+                return
             bt_btn.configure(state="disabled", cursor="arrow")
             cmp_btn.configure(state="disabled", cursor="arrow")
             status_lbl.configure(text="  백테스팅 실행 중...  ", fg=YELLOW)
@@ -926,6 +864,7 @@ class StrategyPopupMixin:
                 prohibition    = _PF.from_dict({k: v.get() for k, v in self._prohibited_vars.items()}),
                 use_macro      = self._use_macro_var.get(),
                 portfolio_usdt = _portfolio_usdt,   # [B-1]
+                **self._k_params(_selected_sort_ref[0]),   # 전략 탭 Stoch RSI 스크롤바 값
             )
 
             def _run() -> None:
@@ -1225,6 +1164,10 @@ class StrategyPopupMixin:
 
         # ── 전략 비교 실행 ────────────────────────────────────────
         def _do_comparison() -> None:
+            _k_err = self._k_invalid(_selected_sort_ref[0])
+            if _k_err:
+                status_lbl.configure(text=f"  {_k_err}  ", fg=NEGATIVE)
+                return
             bt_btn.configure(state="disabled", cursor="arrow")
             cmp_btn.configure(state="disabled", cursor="arrow")
             status_lbl.configure(text="  전략 비교 실행 중...  ", fg=YELLOW)
@@ -1247,6 +1190,7 @@ class StrategyPopupMixin:
                 prohibition    = _PF.from_dict({k: v.get() for k, v in self._prohibited_vars.items()}),
                 use_macro      = self._use_macro_var.get(),
                 portfolio_usdt = _portfolio_usdt,   # [B-1]
+                **self._k_params(_selected_sort_ref[0]),   # 전략 탭 Stoch RSI 스크롤바 값
             )
 
             def _run_cmp() -> None:
@@ -1647,6 +1591,66 @@ class StrategyPopupMixin:
                   font=("Segoe UI", 9, "bold"), relief="flat",
                   padx=14, pady=4, cursor="hand2",
                   command=_apply).pack(anchor="center", pady=6)
+
+    # ─── 5m Stoch RSI K 세로 스크롤바 (전략 탭 진입 허용 한도·익절) ─────
+    def _vertical_k_slider(self, parent, title: str, var: tk.IntVar,
+                           zone_above: bool, zone_col: str, on_change) -> tk.Label:
+        """K 5~95 (5 단위) — 막대 끌기·클릭·마우스 휠·▲▼. 설정값 위(zone_above)·아래를 zone_col로 칠함.
+        아래 문구 라벨을 반환 (on_change가 갱신)."""
+        box = tk.Frame(parent, bg=DARK_BG)
+        box.pack(side="left", expand=True, fill="y", padx=4, pady=(4, 0))
+        tk.Label(box, text=title, bg=DARK_BG, fg=DARK_TEXT,
+                 font=("Segoe UI", 8, "bold")).pack()
+        tk.Label(box, text="5m Stoch RSI K", bg=DARK_BG, fg=DIM_TEXT,
+                 font=("Segoe UI", 7)).pack()
+        H, W, T, B, X0, X1 = _K_SLIDER_H, 96, 6, 6, 34, 50
+
+        def _fy(v: float) -> float:
+            return T + (100.0 - v) / 100.0 * (H - T - B)
+
+        def _draw() -> None:
+            cv.delete("all")
+            v = var.get(); y = _fy(v)
+            cv.create_rectangle(X0, _fy(100), X1, _fy(0), outline="#3A3A3A", fill="#141414")
+            if zone_above:
+                cv.create_rectangle(X0 + 1, _fy(100) + 1, X1, y, outline="", fill=zone_col)
+            else:
+                cv.create_rectangle(X0 + 1, y, X1, _fy(0), outline="", fill=zone_col)
+            for t in (0, 20, 40, 60, 80, 100):
+                cv.create_line(X0 - 4, _fy(t), X0, _fy(t), fill="#555555")
+                cv.create_text(X0 - 6, _fy(t), text=str(t), fill=DIM_TEXT,
+                               font=("Consolas", 7), anchor="e")
+            cv.create_rectangle(X0 - 2, y - 3, X1 + 2, y + 3, fill=_K_HANDLE, outline="")
+            cv.create_text(X1 + 5, y, text=f"◀ {v}", fill=DARK_TEXT,
+                           font=("Consolas", 8, "bold"), anchor="w")
+            val_lbl.configure(text=f"[ {v} ]")
+
+        def _set(v: int) -> None:
+            v = max(5, min(95, int(v)))
+            if v != var.get():
+                var.set(v)
+                on_change()
+            _draw()
+
+        def _from_y(e) -> None:
+            raw = 100.0 - (e.y - T) / max(1.0, H - T - B) * 100.0
+            _set(int(round(raw / 5.0)) * 5)
+
+        btn = dict(bg=DARK_PANEL, fg=DIM_TEXT, activebackground="#2A2A2A", activeforeground=DARK_TEXT,
+                   relief="flat", font=("Segoe UI", 6), padx=6, pady=0, cursor="hand2")
+        tk.Button(box, text="▲", command=lambda: _set(var.get() + 5), **btn).pack()
+        cv = tk.Canvas(box, width=W, height=H, bg=DARK_BG, highlightthickness=0, cursor="hand2")
+        cv.pack()
+        tk.Button(box, text="▼", command=lambda: _set(var.get() - 5), **btn).pack()
+        val_lbl = tk.Label(box, text="", bg=DARK_BG, fg=ACCENT_BLUE, font=("Consolas", 8, "bold"))
+        val_lbl.pack()
+        cap = tk.Label(box, text="", bg=DARK_BG, fg=DIM_TEXT, font=("Segoe UI", 7), justify="center")
+        cap.pack()
+        cv.bind("<Button-1>",   _from_y)
+        cv.bind("<B1-Motion>",  _from_y)
+        cv.bind("<MouseWheel>", lambda e: _set(var.get() + (5 if e.delta > 0 else -5)))
+        _draw()
+        return cap
 
     # ─── 인라인 슬라이더 (라벨 + canvas + 값 — 1행) ─────────────
     def _inline_slider(self, parent, label, var,

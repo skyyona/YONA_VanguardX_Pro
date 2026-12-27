@@ -102,7 +102,7 @@ from middle.analysis.forecast import compute_features, Forecaster, INSUFFICIENT_
 # M4 준비(1열) = 엔진 M4Entry와 같은 G2 RSI 함수·같은 모드 설정(use_macro) — 엔진 모듈은 중단을 import하지 않음(순환 없음)
 from bottom_engine.strategy.rsi_divergence import calc_rsi_series
 from bottom_engine.strategy_settings.strategy_loader import StrategyLoader
-from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, MODE_CONFIG
+from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config, MODE_CONFIG, k_entry_limits
 from bottom_engine.engine_core.sl_calculator import SLCalculator
 from bottom_engine.models import PositionSide, ProhibitionFlags
 from bottom_engine.prohibition_settings.prohibition_filter import ProhibitionFilter
@@ -751,9 +751,9 @@ class MiddleDataManager:
         return max(cfg.atr_min, sl / 2.0), cfg.atr_max
 
     def engine_k_gate(self, mode: str = "4TF Optimization") -> tuple[float, float]:
-        """같은 이름 엔진 모드의 G_K 5분 K 기준 (롱 최대, 숏 최소) — M4Entry G_K와 같은 설정값 (3열 표시 전용, 읽기만)."""
-        cfg = get_mode_config(mode)
-        return cfg.k_long_max, cfg.k_short_min
+        """같은 이름 엔진 모드의 G_K 5분 K 기준 (롱 최대, 숏 최소) — M4Entry G_K와 같은 설정값 (3열 표시 전용, 읽기만).
+        전략 팝업 '진입 허용 한도' 저장값, 없으면 모드 기본값 (k_entry_limits — 엔진과 같은 해석)."""
+        return k_entry_limits(StrategyLoader.load_or_default(mode))
 
     def engine_gates(self, symbol: str, mode: str, ind: dict) -> dict | None:
         """3열 '엔진 판단' 줄용 — 1열 Sort by와 이름이 같은 엔진 모드 기준, M4Entry 게이트 중 진입 방향을 막는 4개를

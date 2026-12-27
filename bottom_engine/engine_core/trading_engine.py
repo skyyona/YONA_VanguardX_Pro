@@ -631,11 +631,11 @@ class TradingEngine:
                                 _elapsed_5m = int((time.time() - updated.entry_time) / 300.0)
                                 if _elapsed_5m >= self._params.phase1_timeout_bars:
                                     self._close_long("TIMEOUT", mark)
-                            # K80-5M 익절 — 롱 (직전 K≥80 → 현재 K<80 하향 돌파)
+                            # K80-5M 익절 — 롱 (직전 K≥기준선 → 현재 K<기준선 하향 돌파, 기준선 = 전략 팝업 '익절' 값, 기본 80)
                             if _ind_kd and not RiskManager.should_stop_loss(updated, mark):
                                 _tf5 = _ind_kd.get("tf5", {})
                                 _k5m = float(_tf5.get("k", 50.0))
-                                if (old_phase_l != 1 or updated.phase != 2) and self._k5m_prev_long >= 80.0 and _k5m < 80.0:
+                                if (old_phase_l != 1 or updated.phase != 2) and self._k5m_prev_long >= self._params.k_long_exit and _k5m < self._params.k_long_exit:
                                     if updated.phase != 1 or mark >= updated.entry_price:
                                         self._close_long("KD-EXIT", mark)
                             if RiskManager.should_stop_loss(updated, mark):
@@ -690,11 +690,11 @@ class TradingEngine:
                                 _elapsed_5m = int((time.time() - updated.entry_time) / 300.0)
                                 if _elapsed_5m >= self._params.phase1_timeout_bars:
                                     self._close_short("TIMEOUT", mark)
-                            # K20-5M 익절 — 숏 (직전 K≤20 → 현재 K>20 상향 돌파)
+                            # K20-5M 익절 — 숏 (직전 K≤기준선 → 현재 K>기준선 상향 돌파, 기준선 = 전략 팝업 '익절' 값, 기본 20)
                             if _ind_kd and not RiskManager.should_stop_loss(updated, mark):
                                 _tf5 = _ind_kd.get("tf5", {})
                                 _k5m = float(_tf5.get("k", 50.0))
-                                if (old_phase_s != 1 or updated.phase != 2) and self._k5m_prev_short <= 20.0 and _k5m > 20.0:
+                                if (old_phase_s != 1 or updated.phase != 2) and self._k5m_prev_short <= self._params.k_short_exit and _k5m > self._params.k_short_exit:
                                     if updated.phase != 1 or mark <= updated.entry_price:
                                         self._close_short("KD-EXIT", mark)
                             if RiskManager.should_stop_loss(updated, mark):
