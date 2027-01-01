@@ -38,7 +38,7 @@ from middle.widget.constants import (
     DARK_BG, DARK_PANEL, DARK_HEADER,
     DARK_SEL,
     SEL_BORDER, DARK_TEXT, DIM_TEXT, ACCENT_BLUE,
-    POSITIVE, NEGATIVE, YELLOW, ORANGE, NEW_BG, NEW_FG,
+    POSITIVE, YELLOW, ORANGE, NEW_BG, NEW_FG,
     DIR_BG, _POS, _NEG, _YEL, _ORA, _DIM, _LGR,
     _COLS, fmt_price, ind_bar,
 )
@@ -121,10 +121,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # ── 앱 상태 머신 ─────────────────────────────────────
         # 'IDLE': 초기/STOP 후 | 'RANKING': START 후 | 'ANALYSIS': 심볼 선택 후
         self._app_state     : str = "IDLE"
-        self._analysis_mode : bool = False   # True이면 1열 갱신 차단
         self._chart_timer_id    : str | None = None   # 2열 5초 타이머 after ID
         self._analysis_timer_id : str | None = None   # 3열 60초 타이머 after ID
-        self._clear_btn     : tk.Button | None = None  # [Clear Coin Analysis] 버튼 참조
+        self._immediate_after_id : str | None = None   # 클릭 직후 그리기 예약 — 연속 클릭 시 앞 예약 취소
 
         # ── 상태 변수 ────────────────────────────────────────
         self._sel_var       = tk.StringVar(value="BTCUSDT")
@@ -255,14 +254,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._action_bar = tk.Frame(_hdr_wrapper, bg=DARK_PANEL, pady=4)
         self._action_bar.pack(side="right", padx=8)
 
-        # [Clear Coin Analysis] 버튼 — _action_bar에 고정 (ANALYSIS 상태에서만 표시)
-        self._clear_btn = tk.Button(
-            self._action_bar, text="✕  Clear Coin Analysis",
-            bg="#2A1A1A", fg="#FF6666",
-            activebackground="#3A2A2A", activeforeground=NEGATIVE,
-            font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=3,
-            cursor="hand2", command=self.on_clear_analysis,
-        )
         # Assign Symbol 버튼 자리 확보용 빈 프레임 (항상 표시)
         self._assign_placeholder = tk.Frame(self._action_bar, bg=DARK_PANEL, width=10)
         self._assign_placeholder.pack(side="right")
@@ -535,10 +526,17 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
 
     # ── 행 선택 (2열 분석 패널 갱신) ──────────────────────────
     def _on_select(self, symbol: str, sel_idx: int) -> None:
-        # RANKING 상태가 아니면 즉시 차단
-        # IDLE: START 전 클릭 무효 / ANALYSIS: [Clear] 클릭 전까지 완전 무효
-        if self._app_state != "RANKING":
+        # IDLE(START 전·STOP 뒤) 클릭 무효. 분석 중(ANALYSIS)에도 클릭하면 바로 그 종목 분석
+        # (2027-01-01 사용자 결정 — [Clear Coin Analysis] 버튼 삭제)
+        if self._app_state not in ("RANKING", "ANALYSIS"):
             return
+        # 분석 중인 종목을 다시 클릭 — 그대로 (다시 조회·그리기 없음)
+        if (self._app_state == "ANALYSIS" and self._sort_mode != "Pending Listing"
+                and symbol == self._sel_var.get()):
+            return
+        # Pending Listing 행 — 분석 중이면 먼저 분석 종료 (2·3열이 이전 종목을 보여 주면서 1열은 상장 예정 종목을 강조하지 않게)
+        if self._sort_mode == "Pending Listing" and self._app_state == "ANALYSIS":
+            self._end_analysis()
 
         # 24h Ticker 재배치(T-2a)로 클릭 바인딩의 빌드 시점 인덱스가 어긋날 수 있어 심볼로 현재 위치를 다시 찾는다
         sel_idx = next((i for i, (_, s) in enumerate(self._row_frames) if s == symbol), sel_idx)
@@ -570,22 +568,25 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._sel_var.set(symbol)
 
         # ── 실데이터 갱신 요청 (비동기 — 완료 시 _on_data_ready → _do_refresh_detail) ──
+        #   이전 종목의 늦은 결과는 _on_data_ready가 선택 종목과 비교해 버림
         if _data_mgr is not None:
             _data_mgr.request_selected(symbol)
 
-        # ── 상태 전환: RANKING → ANALYSIS ───────────────────────
+        # ── 상태 전환: RANKING → ANALYSIS (분석 중이면 그대로) ─────
         if self._app_state == "RANKING":
             self._app_state = "ANALYSIS"
-            self._analysis_mode = True   # 1열 갱신 차단
-            # [Clear Coin Analysis] 버튼 표시
-            if self._clear_btn:
-                self._clear_btn.pack(side="left", padx=(0, 4))
             # 콜백 기반 갱신 — 타이머 없음
             # 갱신 흐름: STAGE1 완료 → _on_data_ready() → 2열+3열 자동 갱신
-            #            STAGE3 완료 → _on_klines_ready() → 2열 차트 재사용 갱신
+            #            STAGE3 완료 → _on_klines_ready() → 1열 재정렬 + 2열 차트 재사용 갱신
 
-        # ── 즉각 처리: 헤더 + 분봉 버튼 + 2열 로딩 표시 ──────────
-        self.after(5, self._do_refresh_immediate)
+        # ── 즉각 처리: 헤더 + 분봉 버튼 + 2열 로딩 표시 — 연달아 누르면 앞 예약을 취소해 마지막 종목만 그림 ──
+        prev_after = getattr(self, "_immediate_after_id", None)
+        if prev_after is not None:
+            try:
+                self.after_cancel(prev_after)
+            except Exception:
+                pass
+        self._immediate_after_id = self.after(5, self._do_refresh_immediate)
 
     def _recolor(self, widget: tk.Widget, bg: str, skip: set) -> None:
         for child in widget.winfo_children():
@@ -652,7 +653,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         if self._app_state != "IDLE":
             return
         self._app_state = "RANKING"
-        self._analysis_mode = False
         # 헤더 메시지 업데이트
         self._set_header_message("← 1열에서 코인 심볼을 클릭하세요")
         # 2열 Coin Chart·3열 종합분석 안내 — Clear 뒤와 같은 화면 (기존: START 뒤 빈 화면, 2026-12-06 A7)
@@ -670,15 +670,11 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
     def on_app_stop(self) -> None:
         """[STOP] 클릭 → any → IDLE 전환 + 모든 갱신 중지."""
         self._app_state = "IDLE"
-        self._analysis_mode = False
         # 타이머 중지
         self._stop_chart_timer()
         self._stop_analysis_timer()
         self._cancel_pending_refresh()   # Pending 1분 타이머 (권장안 A — START 후에만 동작)
-        # [Clear] 버튼 숨김
-        if self._clear_btn:
-            self._clear_btn.pack_forget()
-        # Assign·Blacklist 버튼 제거 — on_clear_analysis와 같음 (B7: 기존 STOP 후 남은 버튼 클릭 → 옛 종목 배정·헤더 '999위')
+        # Assign·Blacklist 버튼 제거 — _end_analysis와 같음 (B7: 기존 STOP 후 남은 버튼 클릭 → 옛 종목 배정·헤더 '999위')
         action_bar = getattr(self, '_action_bar', None)
         if action_bar is not None:
             for w in action_bar.winfo_children():
@@ -697,17 +693,30 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._clear_analysis_panels()
 
     def on_clear_analysis(self) -> None:
-        """[Clear Coin Analysis] 클릭 → ANALYSIS → RANKING 전환."""
+        """분석 종료 + 1열 재생성 — 분석 중인 종목을 블랙리스트에 등록할 때 (panel_col1_blacklist).
+        [Clear Coin Analysis] 버튼은 2027-01-01 사용자 결정으로 삭제 — 다른 종목은 1열에서 바로 클릭."""
         if self._app_state != "ANALYSIS":
             return
+        self._end_analysis()
+        # 1열 재생성 전 Time Fix 자동 해제 — 블랙리스트 등록 종목을 목록에서 뺌
+        self._release_time_fix_for_rebuild()
+        self._rebuild_ranking_rows()
+
+    def _end_analysis(self) -> None:
+        """ANALYSIS → RANKING: 헤더·2열·3열을 비우고 선택 종목 추가 갱신·WS 구독 중단. 1열은 그대로 둠
+        (블랙리스트 등록 on_clear_analysis · 분석 중 Pending Listing 행 클릭)."""
         self._app_state = "RANKING"
-        self._analysis_mode = False
+        # 클릭 직후 예약된 그리기 취소 — 분석 종료 뒤 옛 종목 헤더·Assign 버튼이 그려지지 않게
+        prev_after = getattr(self, "_immediate_after_id", None)
+        if prev_after is not None:
+            try:
+                self.after_cancel(prev_after)
+            except Exception:
+                pass
+            self._immediate_after_id = None
         # 타이머 중지
         self._stop_chart_timer()
         self._stop_analysis_timer()
-        # [Clear] 버튼 숨김
-        if self._clear_btn:
-            self._clear_btn.pack_forget()
         # Assign 버튼 제거 (RANKING 복귀 시 미선택 상태)
         action_bar = getattr(self, '_action_bar', None)
         if action_bar is not None:
@@ -717,9 +726,6 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # 화면 선택 해제 — 옛 종목 추가 갱신·WS 구독 중단 (2026-12-05 C8)
         if _data_mgr is not None:
             _data_mgr.clear_selected()
-        # 1열 재개 (이미 DataManager는 실행 중) — 재생성 전 Time Fix 자동 해제
-        self._release_time_fix_for_rebuild()
-        self._rebuild_ranking_rows()
         # 헤더 메시지 복원
         self._set_header_message("← 1열에서 코인 심볼을 클릭하세요")
         # 2열/3열 초기화
@@ -896,7 +902,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         """STAGE3 klines 완료 콜백 — 상태에 따라 역할 분리.
 
         RANKING 상태 → 1열 랭킹 재빌드 (_on_klines_ready_col1)
-        ANALYSIS 상태 → 2열 현재 탭 갱신 (Coin Chart는 캔버스 재사용)
+        ANALYSIS 상태 → 1열 랭킹 재빌드(선택 강조 유지) + 헤더·3열·2열 현재 탭 갱신 (Coin Chart는 캔버스 재사용)
         MRO: _Col1Mixin보다 MiddlePanel이 우선이므로 이 메서드가 실행됨.
         """
         def _dispatch():
@@ -906,6 +912,8 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
                     # 1열 랭킹 재빌드 (TF합의·ATR%·EMA 즉시 반영)
                     self._on_klines_ready_col1()
                 elif state == "ANALYSIS":
+                    # 1열 — 분석 중에도 재정렬 (2027-01-01: Clear 버튼 삭제로 1열을 멈추지 않음, 선택 강조는 재생성이 복원)
+                    self._on_klines_ready_col1()
                     # 헤더·3열·분봉 버튼 — 선택 종목이 STAGE2·3로만 갱신될 때(엔진 고정 중 다른 종목 보기) 옛 값이 남던 문제 (2026-12-05 C8)
                     self._refresh_detail_logged()
                     # 2열 현재 탭 갱신 (Coin Chart는 캔버스 재사용)

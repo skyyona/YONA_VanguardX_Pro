@@ -228,7 +228,7 @@ def test_6_time_fix_released_on_stop_and_empty_list_rebuild(monkeypatch):
     monkeypatch.setattr(mp, "_data_mgr", None)
     log = []
     p = MiddlePanel.__new__(MiddlePanel)
-    p._timer_lbl = p._timefix_btn = p._clear_btn = None
+    p._timer_lbl = p._timefix_btn = None
     p._tick_after_id, p._data_ready_after_ids = None, {}
     for k in ("_stop_chart_timer", "_stop_analysis_timer", "_cancel_pending_refresh", "_clear_analysis_panels"):
         setattr(p, k, lambda: None)
@@ -242,7 +242,7 @@ def test_6_time_fix_released_on_stop_and_empty_list_rebuild(monkeypatch):
     p.on_app_stop()
     assert log == [False] and p._time_fix_prices == {} and p._timer_running is False    # 수정 전: 고정·타이머 유지
     _fix()
-    p._app_state, p._analysis_mode, p._sort_mode, p._row_frames = "RANKING", False, "Sharp rise", []
+    p._app_state, p._sort_mode, p._row_frames = "RANKING", "Sharp rise", []
     p._soft_update_ranking()
     assert log == [False, False]                                            # 빈 목록에서 누른 고정 해제 후 재생성
     _fix()

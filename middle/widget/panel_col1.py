@@ -483,11 +483,16 @@ class _Col1Mixin:
                 frame_of[s].pack(fill="x", after=frame_of[final[i - 1]])
         self._row_frames = [(frame_of[s], s) for s in final]
         self._special    = {i: special_of[s] for i, s in enumerate(final)}
+        # 분석 중 선택 종목 — 강조 색 유지, 선택 위치만 새 순서로 (2027-01-01: 분석 중에도 재배치)
+        sel = self._sel_var.get() if getattr(self, '_app_state', 'IDLE') == "ANALYSIS" else None
         for i, s in enumerate(final):
             rank = i + 1
             rk = self._rank_labels.get(s)
             if rk is not None and rk.cget("text") != str(rank):
                 rk.configure(text=str(rank), fg=YELLOW if rank <= 3 else (ACCENT_BLUE if rank <= 10 else DIM_TEXT))
+            if s == sel:
+                self._sel_idx = i
+                continue
             f, bg = frame_of[s], self._row_bg(s, i)
             old = f.cget("bg")
             if old != bg:
@@ -1245,10 +1250,8 @@ class _Col1Mixin:
         Pending Listing 모드에서는 ticker 갱신 불필요이므로 스킵.
         """
         def _update():
-            # IDLE 또는 ANALYSIS 상태에서는 1열 갱신 차단
+            # IDLE 상태에서는 1열 갱신 차단 — 분석 중(ANALYSIS)에도 갱신 (2027-01-01: Clear 버튼 삭제로 1열을 멈추지 않음)
             if getattr(self, '_app_state', 'IDLE') == "IDLE":
-                return
-            if getattr(self, '_analysis_mode', False):
                 return
             if self._sort_mode == "Pending Listing":
                 return   # 가격 데이터 없는 모드 — 소프트 갱신 불필요
@@ -1268,11 +1271,11 @@ class _Col1Mixin:
     def _on_klines_ready_col1(self) -> None:
         """STAGE3 완료 → 1열 랭킹 재빌드 (TF합의·ATR%·EMA 즉시 반영).
         MRO 충돌 방지를 위해 _on_klines_ready와 분리된 이름 사용.
-        RANKING 상태에서만 실행 (ANALYSIS 중에는 1열 정지).
+        RANKING·ANALYSIS 상태에서 실행 — 분석 중 선택 강조는 재생성(⑤ 하이라이트 복원)이 유지 (2027-01-01).
         """
         def _do_rebuild():
             try:
-                if getattr(self, '_app_state', 'IDLE') != "RANKING":
+                if getattr(self, '_app_state', 'IDLE') not in ("RANKING", "ANALYSIS"):
                     return
                 if not self._time_fixed:
                     self._rebuild_ranking_rows()
