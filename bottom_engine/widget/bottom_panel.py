@@ -13,11 +13,10 @@ import time
 from pathlib import Path
 
 try:
-    from middle.widget.shared_context import get_ind, request_detail, generate_ohlcv
+    from middle.widget.shared_context import get_ind, request_detail
 except ImportError:
     def get_ind(_s: str) -> dict: return {}                                # type: ignore[misc]
     def request_detail(_s: str) -> None: pass                              # type: ignore[misc]
-    def generate_ohlcv(_s: str, n: int = 60, interval: str = "5m") -> list: return []  # type: ignore[misc]
 
 try:
     from bottom_engine.engine_core.trading_engine import TradingEngine
@@ -56,14 +55,15 @@ import threading as _threading
 
 # ── 색상 팔레트 ──────────────────────────────────────────────────
 from core.config import (
-    DARK_BG, DARK_PANEL, DARK_HEADER, DARK_ROW_ODD, DARK_ROW_EVN,
+    DARK_BG, DARK_HEADER,
     DARK_TEXT, DIM_TEXT, ACCENT_BLUE, POSITIVE, NEGATIVE, ORANGE,
-    YELLOW, LONG_HDR_BG, SHORT_HDR_BG,
+    YELLOW,
 )
 
 from bottom_engine.main_header.header_ui.header_ui_mixin import HeaderUiMixin
 from bottom_engine.main_header.symbol_set_backtest.pop_set_ui.strategy_popup_mixin import StrategyPopupMixin
 from bottom_engine.ctr_ctrl_sess.center_ctrl_mixin import CenterCtrlMixin
+from bottom_engine.trade_popup.trade_popup_mixin import TradePopupMixin
 
 
 # ── 거래 내역 영속화 경로 (C: 보완 2) ────────────────────────────
@@ -85,13 +85,16 @@ _BASE_SL,    _BASE_TRAIL = 2.5,  1.5
 
 
 # ══════════════════════════════════════════════════════════════════
-class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.Frame):
+class BottomModuleMockup(TradePopupMixin, CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.Frame):
     def __init__(self, master: tk.Misc,
                  shared_sym: tk.StringVar | None = None) -> None:
         super().__init__(master, bg=DARK_HEADER)
         # Toplevel 전용 메서드(title/geometry/minsize) 제거 — 단일 창 통합 GUI
 
-        self._trading_active  = False
+        self._trading_active  = False          # 거래 세션 중 — [거래 활성화]~[거래 정지] (거래 팝업 열림, 가동·일시정지 모두)
+        self._paused          = False          # 일시정지 — [포지션 정리] 뒤 엔진만 멈춤 (팝업·심볼·전략 유지)
+        self._closing         = False          # 강제 청산 진행 중 — 이 동안 들어온 청산 요청은 새 주문 없이 결과만 받음
+        self._close_waiters: list = []         # 진행 중 강제 청산 결과를 기다리는 후속 처리 (화면 스레드)
         self._reverting_sym   : bool = False   # 심볼 교체 되돌림 재진입 가드
         self._strategy_ready  = False          # 전략 설정 완료 여부
         self._applied_params  : dict | None = None   # 확정 적용된 파라미터 값
@@ -105,8 +108,9 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         self._k_vars: dict[str, tk.IntVar] = {
             "k_long_entry":  tk.IntVar(value=40), "k_long_exit":  tk.IntVar(value=80),
             "k_short_entry": tk.IntVar(value=60), "k_short_exit": tk.IntVar(value=20)}
-        self._strategy_btn  : tk.Button | None = None
         self._strategy_msg  : tk.Label  | None = None
+        self._strat_host    : tk.Frame  | None = None   # 하단 1열 — 전략 설정·백테스팅 패널 자리
+        self._strategy_panel_sym: str | None = None     # 1열 패널을 그린 심볼 ("" = 안내 문구)
         self._funds_lev_btn : tk.Button | None = None
         self._sl_trail_btn  : tk.Button | None = None
         self._applied_sort_mode: str = "24h Ticker"
@@ -160,74 +164,168 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
     # ══════════════════════════════════════════════════════════════
     # 1단 — 전략 헤더 바 (1행 4섹션)
     # ══════════════════════════════════════════════════════════════
+    _LIVE_LOCK_MSG = ("거래가 가동 중이어서 적용할 수 없습니다.\n"
+                      "거래 팝업의 [포지션 정리]로 일시정지한 뒤 적용하세요.\n"
+                      "(백테스팅은 가동 중에도 실행할 수 있습니다)")
+
+    def _engine_live(self) -> bool:
+        """엔진 가동 중(거래 세션 + 일시정지 아님) — 1열 전략 확정·Funds·SL 적용 잠금 기준."""
+        return self._trading_active and not self._paused
+
     def _toggle_trading(self) -> None:
-        if not _HAS_ENGINE:
+        """헤더 [거래 활성화] — 엔진 시작 + 거래 팝업 열기.
+        (거래 정지·포지션 정리·거래 재실행은 거래 팝업 버튼 — 2027-01-01 하단 재배치 2안)"""
+        if not _HAS_ENGINE or self._trading_active:
             return
-        self._trading_active = not self._trading_active
-        if self._trading_active:
-            self._ui_balance = None   # 이전 세션 잔고 초기화
-            ok = True
+        self._ui_balance = None   # 이전 세션 잔고 초기화
+        ok = True
+        if self._engine is not None:
+            ok = self._engine.start()
+        if not ok:
+            # API 키 오류·잔고 부족 등 start() 실패 → 세션 시작 안 함
             if self._engine is not None:
-                ok = self._engine.start()
-            if ok:
-                self._trade_btn.configure(
-                    text="  거래  정지  ",
-                    bg="#2A0A0F", fg=NEGATIVE,
-                    activebackground="#3A0A14", activeforeground=NEGATIVE)
-                self._clear_btn.configure(state="disabled")
-                self._update_last_signal_lbl()   # start() 확인 잔고 즉시 표시
-            else:
-                # API 키 오류·잔고 부족 등 start() 실패 → 즉시 롤백
-                self._trading_active = False
-                self._trade_btn.configure(
-                    text="  거래 활성화  ",
-                    bg="#0A2A12", fg=POSITIVE,
-                    activebackground="#0A3A18", activeforeground=POSITIVE)
-                if self._engine is not None:
-                    err = self._engine.get_state().error_msg
-                    if err:
-                        from tkinter import messagebox as _mb
-                        _mb.showwarning("거래 시작 불가", err)
-        else:
-            if self._engine is not None and self._engine.has_open_positions():
-                # 포지션 보유 중 → 강제 청산 후 정지
-                self._trade_btn.configure(
-                    text="  청산 중...  ",
-                    bg="#2A1A00", fg=YELLOW,
-                    activebackground="#2A1A00", activeforeground=YELLOW,
-                    state="disabled")
-
-                def _on_stop_success():
-                    if self._engine is not None:
-                        self._engine.stop()
-                    self._clear_symbol()
-
-                def _on_stop_fail(results: dict):
-                    self._trading_active = True
-                    self._trade_btn.configure(
-                        text="  거래  정지  ",
-                        bg="#2A0A0F", fg=NEGATIVE,
-                        activebackground="#3A0A14", activeforeground=NEGATIVE,
-                        state="normal")
-                    self._on_force_close_done(results)
-
-                def _bg():
-                    results = self._engine.force_close_all()
-                    any_fail = (results.get("long") == "실패"
-                                or results.get("short") == "실패")
-                    if any_fail:
-                        self.after(0, lambda: _on_stop_fail(results))
-                    else:
-                        self.after(0, _on_stop_success)
-
-                _threading.Thread(target=_bg, daemon=True).start()
-                return
-            # 포지션 없음 → 즉시 정지
-            if self._engine is not None:
-                self._engine.stop()
-            self._clear_symbol()
+                err = self._engine.get_state().error_msg
+                if err:
+                    from tkinter import messagebox as _mb
+                    _mb.showwarning("거래 시작 불가", err)
             return
+        self._trading_active = True
+        self._paused = False
+        self._trade_btn.configure(
+            text="  거래 진행 중  ", state="disabled", cursor="arrow",
+            bg="#2A0A0F", fg=NEGATIVE,
+            activebackground="#3A0A14", activeforeground=NEGATIVE)
+        self._clear_btn.configure(state="disabled")
+        self._update_last_signal_lbl()   # start() 확인 잔고 즉시 표시
+        self._open_trade_popup()
         self._update_engine_panels()
+
+    # ─── 강제 청산 단일 창구 ─────────────────────────────────────
+    @staticmethod
+    def _close_failed(results: dict) -> bool:
+        return results.get("long") == "실패" or results.get("short") == "실패"
+
+    def _run_force_close(self, done) -> None:
+        """롱·숏 강제 청산 — 팝업 [포지션 정리]·[거래 정지], 헤더 [STOP]·[forced liquidation] 공통.
+        청산이 진행 중이면 새 주문을 보내지 않고 그 결과를 함께 받음 (두 곳에서 동시에 청산하면
+        청산 주문이 두 번 나가고 사유가 FORCE → LIQD로 덮이던 문제, 2027-01-01 재현).
+        done(results)는 화면 스레드에서 요청 순서대로 호출."""
+        self._close_waiters.append(done)
+        if self._closing:
+            return
+        self._closing = True
+        self._trade_popup_refresh()
+        engine = self._engine
+
+        def _bg() -> None:
+            try:
+                results = engine.force_close_all()
+            except Exception as e:   # 예외로 '청산 중'이 풀리지 않으면 이후 청산 요청이 모두 막힘 → 실패로 처리
+                results = {"long": "실패", "short": "실패", "error": str(e)}
+            self.after(0, lambda: self._finish_force_close(results))
+
+        _threading.Thread(target=_bg, daemon=True).start()
+
+    def _finish_force_close(self, results: dict) -> None:
+        self._closing = False
+        waiters, self._close_waiters = self._close_waiters, []
+        for w in waiters:
+            w(results)
+        self._trade_popup_refresh()
+        self._update_engine_panels()
+
+    # ─── 거래 팝업 버튼 ──────────────────────────────────────────
+    def _pause_trading(self) -> None:
+        """일시정지 — 엔진만 멈춤. 심볼·전략·거래 팝업 유지, 전략 다시 확정 가능 ([거래 재실행]으로 재가동)."""
+        if self._engine is not None:
+            self._engine.stop()
+        self._paused = True
+        self._update_engine_panels()
+        self._trade_popup_refresh()
+
+    def _close_positions_and_pause(self) -> None:
+        """[포지션 정리] · 헤더 [forced liquidation] — 롱·숏 청산 → 일시정지 (포지션 없으면 바로 일시정지).
+        청산 실패 시 엔진 계속 가동 + 경고."""
+        if not self._trading_active or self._paused or self._closing:
+            return
+        if self._engine is None or not self._engine.has_open_positions():
+            self._pause_trading()
+            return
+
+        def _done(results: dict) -> None:
+            self._on_force_close_done(results)
+            if self._close_failed(results):
+                self._trade_popup_warn("⚠  포지션 정리 실패 — 엔진은 계속 가동 중입니다. Binance에서 포지션을 확인하세요.")
+            elif self._trading_active and not self._paused:
+                self._pause_trading()
+
+        self._run_force_close(_done)
+
+    def _resume_trading(self) -> None:
+        """[거래 재실행] — 일시정지 → 재가동 (일시정지 중 새로 확정한 전략 그대로, _confirm_strategy가 엔진에 반영)."""
+        if not (self._trading_active and self._paused) or self._closing:
+            return
+        if not self._strategy_ready:
+            self._trade_popup_warn("⚠  전략 미설정 — 1열에서 전략을 확정한 뒤 [거래 재실행]을 누르세요.")
+            return
+        self._ui_balance = None
+        ok = self._engine.start() if self._engine is not None else True
+        if not ok:
+            err = self._engine.get_state().error_msg if self._engine is not None else ""
+            self._trade_popup_warn(f"⚠  재실행 불가 — {err}" if err else "⚠  재실행 불가")
+            return
+        self._paused = False
+        self._update_last_signal_lbl()
+        self._update_engine_panels()
+        self._trade_popup_refresh()
+
+    def _stop_trading(self) -> None:
+        """[거래 정지] — (포지션 있으면 청산) → 엔진 정지 → 거래 팝업 닫기 → 심볼 클리어.
+        청산 실패 시 팝업·세션 유지 + 경고."""
+        if not self._trading_active or self._closing:
+            return
+        if self._engine is not None and self._engine.has_open_positions():
+            def _done(results: dict) -> None:
+                self._on_force_close_done(results)
+                if self._close_failed(results):
+                    self._trade_popup_warn("⚠  청산 실패 — 거래를 정지하지 않았습니다. Binance에서 포지션을 확인하세요.")
+                elif self._trading_active:
+                    self._end_session()
+
+            self._run_force_close(_done)
+            return
+        self._end_session()
+
+    def _end_session(self) -> None:
+        """거래 세션 종료 — 엔진 정지 → 팝업 닫기 → 심볼 클리어 (새 심볼 선택·전략 확정 후 [거래 활성화])."""
+        if self._engine is not None:
+            self._engine.stop()
+        self._track_closed_positions()   # 방금 청산한 거래 기록 — 심볼 클리어 뒤에는 0.5초 폴링이 멈춤
+        self._trading_active = False
+        self._paused = False
+        self._close_trade_popup()
+        self._trade_btn.configure(
+            text="  거래 활성화  ", state="disabled", cursor="arrow",
+            bg="#252525", fg="#888888",
+            activebackground="#303030", activeforeground=DARK_TEXT)
+        self._clear_symbol()
+
+    # ─── 하단 1열 전략 설정·백테스팅 패널 ───────────────────────
+    def _show_strategy_panel(self, sym: str) -> None:
+        """심볼이 바뀔 때만 1열을 새로 그림 (같은 심볼 재배정·되돌림은 그대로, 없으면 안내 문구)."""
+        if self._strat_host is None or sym == self._strategy_panel_sym:
+            return
+        for w in self._strat_host.winfo_children():
+            w.destroy()
+        self._strategy_panel_sym = sym
+        if sym:
+            self._build_strategy_panel(self._strat_host)
+        else:
+            tk.Label(self._strat_host,
+                     text="중단 모듈에서 코인 심볼을 배정하면\n"
+                          "이 자리에 M4 진입 전략 (Stoch RSI 수동) 설정 및 백테스팅이 표시됩니다",
+                     bg=DARK_BG, fg=DIM_TEXT, font=("Segoe UI", 10),
+                     justify="center").pack(expand=True)
 
     # ─── middle module 으로부터 심볼 수신 ────────────────────────
     def _on_symbol_received(self, *_) -> None:
@@ -296,17 +394,15 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
             # 심볼 라벨 갱신 + 플래시
             self._sym_lbl.configure(text=sym, fg=POSITIVE, bg="#0A2A12")
             self.after(600, lambda: self._sym_lbl.configure(bg=DARK_HEADER))
-            # [Clear] 활성
-            self._clear_btn.configure(
-                state="normal", fg=NEGATIVE,
-                bg="#2A1010", activebackground="#3A1414")
-            # [🧠 전략설정] 활성 (심볼 배정 시 활성)
-            self._strategy_btn.configure(
-                state="normal", cursor="hand2",
-                bg=DARK_PANEL, fg=ACCENT_BLUE,
-                activebackground="#252525", activeforeground=ACCENT_BLUE)
-            # [거래 활성화]: 전략 설정까지 완료된 경우에만 활성
-            if self._strategy_ready:
+            # [Clear] 활성 — 거래 세션 중(가동·일시정지)에는 막음
+            if not self._trading_active:
+                self._clear_btn.configure(
+                    state="normal", fg=NEGATIVE,
+                    bg="#2A1010", activebackground="#3A1414")
+            # 1열 전략 설정·백테스팅 — 새 심볼이면 새로 그림
+            self._show_strategy_panel(sym)
+            # [거래 활성화]: 전략 설정까지 완료된 경우에만 활성 (거래 세션 중에는 거래 팝업 버튼 사용)
+            if self._strategy_ready and not self._trading_active:
                 self._trade_btn.configure(
                     state="normal", cursor="hand2",
                     bg="#0A2A12", fg=POSITIVE,
@@ -322,7 +418,6 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
             if not self._pnl_running:
                 self._pnl_running = True
                 self.after(1000, self._poll_pnl)
-            self.after(1500, self._update_price_charts)   # 첫 배정 즉시 로드
         else:
             # 미배치 상태 전체 초기화
             self._sym_lbl.configure(text="— 미배치 —",
@@ -330,11 +425,8 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
             self._clear_btn.configure(
                 state="disabled", fg="#888888",
                 bg="#2A1A1A", activebackground="#2A1A1A")
-            # [🧠 전략설정] 비활성
-            self._strategy_btn.configure(
-                state="disabled", cursor="arrow",
-                bg="#252525", fg="#888888",
-                activebackground="#303030", activeforeground=DARK_TEXT)
+            # 1열 전략 설정·백테스팅 → 안내 문구
+            self._show_strategy_panel("")
             # 전략 상태 초기화
             self._strategy_ready = False
             self._strategy_msg.configure(
@@ -410,8 +502,12 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
     # 전략 설정 & 백테스팅 팝업창 (단일 페이지)
     # ══════════════════════════════════════════════════════════════
     # ─── 전략 확정 ───────────────────────────────────────────────
-    def _confirm_strategy(self, win: tk.Toplevel,
-                          sort_mode: str = "24h Ticker") -> None:
+    def _confirm_strategy(self, sort_mode: str = "24h Ticker") -> None:
+        # ── 가동 중(일시정지 아님) 확정 잠금 — [포지션 정리]로 일시정지한 뒤 확정 ──
+        if self._engine_live():
+            from tkinter import messagebox as _mb
+            _mb.showwarning("거래 가동 중", self._LIVE_LOCK_MSG)
+            return
         # ── 방안 A: 포지션 보유 중 전략 전체 재설정 차단 ──────────
         if self._engine is not None and self._engine.has_open_positions():
             from tkinter import messagebox as _mb
@@ -439,10 +535,11 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         self._strategy_ready = True
         self._strategy_msg.configure(
             text=f"  ✓ 전략설정완료   {sort_mode}   M4  ", fg=POSITIVE)
-        self._trade_btn.configure(
-            state="normal", cursor="hand2",
-            bg="#0A2A12", fg=POSITIVE,
-            activebackground="#0A3A18", activeforeground=POSITIVE)
+        if not self._trading_active:   # 일시정지 중 확정 → [거래 재실행] 때 적용 (헤더 버튼은 그대로)
+            self._trade_btn.configure(
+                state="normal", cursor="hand2",
+                bg="#0A2A12", fg=POSITIVE,
+                activebackground="#0A3A18", activeforeground=POSITIVE)
         self._funds_lev_btn.configure(
             text=f"  ✓  Funds {funds}%   |   {lev}x  ",
             bg="#0D2A1A", fg=POSITIVE,
@@ -477,7 +574,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                 return
 
         self._update_param_info_lbl()
-        win.destroy()
+        self._trade_popup_refresh()
 
     # ══════════════════════════════════════════════════════════════
     # 헤더 버튼 팝업 — Designated Funds & Applied Leverage
@@ -486,452 +583,31 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
     # 3단 — 엔진 패널 (Long | Short)
     # ══════════════════════════════════════════════════════════════
     def _build_engine_panels(self) -> None:
+        """하단 본문 — 1열 전략 설정·백테스팅 | 2열 중앙 컨트롤 (2027-01-01 재배치 2안, 롱·숏 패널은 거래 팝업으로)."""
         ef = tk.Frame(self, bg=DARK_BG)
         ef.pack(fill="both", expand=True)
 
-        # 1열·3열의 폭이 내부 텍스트 길이(활성/비활성 상태 문구 등)에 따라
-        # 서로 달라지는 것을 막기 위해, pack 의 자동 분배 대신 place 로
-        # "(전체 - 중앙고정폭 - 구분선×2) ÷ 2" 를 직접 계산해 항상 동일하게 고정한다.
+        # place 로 1열 = (전체 - 중앙고정폭 - 구분선) 을 직접 계산해 중앙 컨트롤 폭을 항상 고정한다.
         CENTER_W = 360
         DIV_W    = 2
 
-        self._long_f   = tk.Frame(ef, bg=DARK_BG)
-        div_l          = tk.Frame(ef, bg="#333333")
-        self._center_f = tk.Frame(ef, bg=DARK_BG)
-        div_r          = tk.Frame(ef, bg="#333333")
-        self._short_f  = tk.Frame(ef, bg=DARK_BG)
+        self._strat_host = tk.Frame(ef, bg=DARK_BG)
+        div_c            = tk.Frame(ef, bg="#333333")
+        self._center_f   = tk.Frame(ef, bg=DARK_BG)
 
         def _layout_engine_panels(event=None) -> None:
             W = ef.winfo_width()
             H = ef.winfo_height()
             if W < 80 or H < 10:
                 return
-            side_w = max(0, (W - CENTER_W - DIV_W * 2) // 2)
-            x = 0
-            self._long_f.place(x=x, y=0, width=side_w, height=H)
-            x += side_w
-            div_l.place(x=x, y=0, width=DIV_W, height=H)
-            x += DIV_W
-            self._center_f.place(x=x, y=0, width=CENTER_W, height=H)
-            x += CENTER_W
-            div_r.place(x=x, y=0, width=DIV_W, height=H)
-            x += DIV_W
-            self._short_f.place(x=x, y=0, width=W - x, height=H)
+            left_w = max(0, W - CENTER_W - DIV_W)
+            self._strat_host.place(x=0, y=0, width=left_w, height=H)
+            div_c.place(x=left_w, y=0, width=DIV_W, height=H)
+            self._center_f.place(x=left_w + DIV_W, y=0, width=CENTER_W, height=H)
         ef.bind("<Configure>", _layout_engine_panels)
 
-        # 초기 상태: 거래 활성화 전까지 양쪽 모두 비활성
-        _long_active  = False
-        _short_active = False
-
-        self._build_engine(
-            parent       = self._long_f,
-            side         = "long",
-            title        = "Long  Position",
-            hdr_bg       = LONG_HDR_BG,
-            hdr_fg       = POSITIVE,
-            engine_state = "🟢  M4 롱 진입 조건 충족 — 롱 엔진 활성",
-            state_col    = POSITIVE,
-            status_lbl   = ("M4 진입 신호 대기  |  Stoch RSI 다이버전스 탐색 중" if _long_active
-                            else "M4 신호 대기  |  엔진 대기 중"),
-            status_col   = POSITIVE if _long_active else DIM_TEXT,
-            pred_txt     = ("1m 과매도 진입 신호 대기 중" if _long_active
-                            else "롱 엔진 대기  —  전략 우선순위 외"),
-            pred_col     = POSITIVE if _long_active else DIM_TEXT,
-            pnl_pct      = 2.3 if _long_active else 0.0,
-            total_usdt   = 0.152 if _long_active else 0.000,
-            is_active    = _long_active,
-        )
         self._build_center_panel(self._center_f)
-        self._build_engine(
-            parent       = self._short_f,
-            side         = "short",
-            title        = "Short  Position",
-            hdr_bg       = SHORT_HDR_BG,
-            hdr_fg       = NEGATIVE,
-            engine_state = "🔴  M4 숏 진입 조건 충족 — 숏 엔진 활성",
-            state_col    = NEGATIVE,
-            status_lbl   = ("M4 진입 신호 대기  |  Stoch RSI 다이버전스 탐색 중" if _short_active
-                            else "M4 신호 대기  |  엔진 대기 중"),
-            status_col   = NEGATIVE if _short_active else DIM_TEXT,
-            pred_txt     = ("1m 과매수 진입 신호 대기 중" if _short_active
-                            else "숏 엔진 대기  —  전략 우선순위 외"),
-            pred_col     = NEGATIVE if _short_active else DIM_TEXT,
-            pnl_pct      = -1.4 if _short_active else 0.0,
-            total_usdt   = 0.098 if _short_active else 0.000,
-            is_active    = _short_active,
-        )
-
-    # ──────────────────────────────────────────────────────────────
-    def _build_engine(self, parent, side, title, hdr_bg, hdr_fg,
-                      engine_state, state_col,
-                      status_lbl, status_col,
-                      pred_txt, pred_col, pnl_pct, total_usdt,
-                      is_active: bool) -> None:
-
-        pnl_col = POSITIVE if pnl_pct > 0 else (NEGATIVE if pnl_pct < 0 else DIM_TEXT)
-
-        # ── ① 푸터 (bottom 먼저 pack) ─────────────────────────────
-        footer = tk.Frame(parent, bg=DARK_HEADER, pady=5)
-        footer.pack(side="bottom", fill="x")
-        tk.Frame(footer, bg="#333333", height=1).pack(fill="x")
-        foot_body = tk.Frame(footer, bg=DARK_HEADER)
-        foot_body.pack(fill="x", pady=(4, 0))
-
-        lfoot = tk.Frame(foot_body, bg=DARK_HEADER)
-        lfoot.pack(side="left", fill="x", expand=True)
-        _foot_gain_title_lbl = tk.Label(lfoot, text="Total Slot Gain / Loss",
-                 bg=DARK_HEADER, fg=DIM_TEXT,
-                 font=("Segoe UI", 7, "bold"))
-        _foot_gain_title_lbl.pack()
-        sign = "+" if total_usdt > 0 else ""
-        _foot_usdt_lbl = tk.Label(lfoot, text=f"{sign}{total_usdt:.3f}   USDT",
-                 bg=DARK_HEADER, fg=pnl_col,
-                 font=("Consolas", 10, "bold"))
-        _foot_usdt_lbl.pack()
-
-        tk.Frame(foot_body, bg="#3A3A3A", width=1).pack(side="left", fill="y", padx=6)
-
-        rfoot = tk.Frame(foot_body, bg=DARK_HEADER)
-        rfoot.pack(side="left", fill="x", expand=True)
-        _foot_pnl_title_lbl = tk.Label(rfoot, text="P & L",
-                 bg=DARK_HEADER, fg=DIM_TEXT,
-                 font=("Segoe UI", 7, "bold"))
-        _foot_pnl_title_lbl.pack()
-        psign = "+" if pnl_pct > 0 else ""
-        _foot_pnl_lbl = tk.Label(rfoot, text=f"{psign}{pnl_pct:.2f}%",
-                 bg=DARK_HEADER, fg=pnl_col,
-                 font=("Consolas", 10, "bold"))
-        _foot_pnl_lbl.pack()
-
-        # ── ② 헤더 — 활성/비활성 상태에 따라 스타일 동기화 ─────────
-        if is_active:
-            _hdr_bg, _title_fg = hdr_bg, hdr_fg
-            _state_txt, _state_col = engine_state, state_col
-        else:
-            _hdr_bg, _title_fg = DARK_HEADER, DIM_TEXT
-            _state_txt, _state_col = "⏸  비활성  —  대기 중", DIM_TEXT
-
-        hdr = tk.Frame(parent, bg=_hdr_bg, pady=6)
-        hdr.pack(fill="x")
-        _title_lbl = tk.Label(hdr, text=f"  {title}", bg=_hdr_bg, fg=_title_fg,
-                 font=("Segoe UI", 10, "bold"))
-        _title_lbl.pack(side="left", padx=(6, 0))
-        _hist_btn = tk.Button(
-            hdr, text="거래 내역", bg=_hdr_bg, fg=DIM_TEXT,
-            activebackground=_hdr_bg, activeforeground=ACCENT_BLUE,
-            bd=0, relief="flat", font=("Segoe UI", 8), cursor="hand2",
-            command=lambda: _toggle_hist())
-        _hist_btn.pack(side="right", padx=(0, 10))
-        _state_lbl = tk.Label(hdr, text=_state_txt, bg=_hdr_bg, fg=_state_col,
-                 font=("Segoe UI", 8, "bold"))
-        _state_lbl.pack(side="right", padx=(0, 18))
-
-        # ── ③ 바디: 차트+모니터링 뷰 ↔ 거래 내역 뷰 (탭 전환) ──────
-        body = tk.Frame(parent, bg=DARK_BG)
-        body.pack(fill="both", expand=True)
-
-        # 차트+모니터링 뷰 (기본 표시)
-        chart_mon_f = tk.Frame(body, bg=DARK_BG)
-        chart_mon_f.place(x=0, y=0, relwidth=1, relheight=1)
-
-        # 거래 내역 뷰 (버튼 클릭 시 표시 — 초기 숨김)
-        hist_f    = tk.Frame(body, bg=DARK_BG)
-        _hist_view = [False]   # [0]: True=거래내역 표시 중, False=차트 표시 중
-
-        def _show_chart():
-            _hist_view[0] = False
-            hist_f.place_forget()
-            chart_mon_f.place(x=0, y=0, relwidth=1, relheight=1)
-            try:
-                _hist_btn.configure(fg=DIM_TEXT)
-            except Exception:
-                pass
-            body.after(10, _layout_body)
-
-        def _show_history():
-            _hist_view[0] = True
-            chart_mon_f.place_forget()
-            hist_f.place(x=0, y=0, relwidth=1, relheight=1)
-            try:
-                _hist_btn.configure(fg=ACCENT_BLUE)
-            except Exception:
-                pass
-            _redraw_hist()
-
-        def _toggle_hist():
-            if _hist_view[0]:
-                _show_chart()
-            else:
-                _show_history()
-
-        CHART_RATIO = 0.6   # 차트 : 모니터링 = 6 : 4
-        DIV_W = 2
-
-        chart_wrap = tk.Frame(chart_mon_f, bg="#0D0D0D")
-        divider    = tk.Frame(chart_mon_f, bg="#2A2A2A")
-        mon_col    = tk.Frame(chart_mon_f, bg=DARK_PANEL)
-
-        def _layout_body(event=None) -> None:
-            W = body.winfo_width()
-            H = body.winfo_height()
-            if W < 40 or H < 10:
-                return
-            chart_w = int((W - DIV_W) * CHART_RATIO)
-            mon_w   = W - DIV_W - chart_w
-            chart_wrap.place(x=0, y=0, width=chart_w, height=H)
-            divider.place(x=chart_w, y=0, width=DIV_W, height=H)
-            mon_col.place(x=chart_w + DIV_W, y=0, width=mon_w, height=H)
-        body.bind("<Configure>", _layout_body)
-        chart_mon_f.bind("<Configure>", _layout_body)
-
-        # ── 가격 차트 (좌, 비율 6) ───────────────────────────────
-        _chart_cv = self._init_price_chart(chart_wrap)
-
-        # 엔진 상태
-        _status_lbl_w = tk.Label(mon_col, text=status_lbl,
-                 bg=DARK_PANEL, fg=status_col,
-                 font=("Segoe UI", 8, "bold"),
-                 anchor="w", wraplength=178)
-        _status_lbl_w.pack(fill="x", padx=8, pady=(10, 0))
-
-        # P&L 진행 바
-        pnl_row = tk.Frame(mon_col, bg=DARK_PANEL)
-        pnl_row.pack(fill="x", padx=8, pady=(6, 0))
-        psign2 = "+" if pnl_pct > 0 else ""
-        _pnl_text_lbl = tk.Label(pnl_row, text=f"{psign2}{pnl_pct:.1f}%",
-                 bg=DARK_PANEL, fg=pnl_col,
-                 font=("Consolas", 8, "bold"), width=7, anchor="w")
-        _pnl_text_lbl.pack(side="left")
-        pnl_cv = tk.Canvas(pnl_row, bg="#1A1A1A", width=1, height=10, highlightthickness=0)
-        pnl_cv.pack(side="left", fill="x", expand=True)
-        ratio = min(abs(pnl_pct) / 10.0, 1.0)
-        def _draw_pnl(e=None, cv=pnl_cv, r=ratio, c=pnl_col):
-            cv.delete("all")
-            w = cv.winfo_width()
-            if w < 4: return
-            cv.create_rectangle(0, 2, w, 8, fill="#2A2A2A", outline="")
-            if r > 0:
-                cv.create_rectangle(0, 2, int(w * r), 8, fill=c, outline="")
-        pnl_cv.bind("<Configure>", _draw_pnl)
-        pnl_cv.after(30, _draw_pnl)
-
-        # 실시간 모니터링 표시줄
-        dot     = "●" if is_active else "○"
-        dot_col = (POSITIVE if side == "long" else NEGATIVE) if is_active else DIM_TEXT
-        mon_row = tk.Frame(mon_col, bg=DARK_PANEL)
-        mon_row.pack(fill="x", padx=8, pady=(4, 0))
-        tk.Label(mon_row, text="실시간 거래 모니터링",
-                 bg=DARK_PANEL, fg=DIM_TEXT,
-                 font=("Segoe UI", 7)).pack(side="left")
-        _dot_lbl_w = tk.Label(mon_row, text=dot, bg=DARK_PANEL, fg=dot_col,
-                 font=("Segoe UI", 8))
-        _dot_lbl_w.pack(side="right")
-
-        # 예측 텍스트 (나머지 공간)
-        pred_f = tk.Frame(mon_col, bg="#111111")
-        pred_f.pack(fill="both", expand=True, padx=0, pady=(6, 0))
-        _pred_lbl_w = tk.Label(pred_f, text=pred_txt, bg="#111111", fg=pred_col,
-                 font=("Segoe UI", 9, "bold"),
-                 anchor="center", wraplength=178, justify="center")
-        _pred_lbl_w.pack(fill="both", expand=True, padx=6)
-
-        # ── 거래 내역 뷰 구성 ────────────────────────────────────
-        # 상단: 뒤로가기 + 요약 바 + 초기화 버튼 (한 행)
-        _hist_top = tk.Frame(hist_f, bg=DARK_HEADER)
-        _hist_top.pack(fill="x")
-        tk.Button(
-            _hist_top, text="← 차트",
-            bg=DARK_HEADER, fg=ACCENT_BLUE,
-            activebackground=DARK_HEADER, activeforeground=DARK_TEXT,
-            bd=0, relief="flat", font=("Segoe UI", 7), cursor="hand2",
-            command=_show_chart).pack(side="left", padx=(6, 0), pady=2)
-
-        def _clear_history():
-            target = (self._long_trade_history if side == "long"
-                      else self._short_trade_history)
-            if not target:
-                return
-            from tkinter import messagebox as _mb
-            if not _mb.askyesno(
-                    "초기화 확인",
-                    f"{title.strip()} 거래 내역 {len(target)}건을 모두 삭제합니다.\n"
-                    "이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?"):
-                return
-            target.clear()
-            self._recorded_trades = {
-                k for k in self._recorded_trades if k[0] != side
-            }
-            self._save_trade_history()
-            _redraw_hist()
-
-        tk.Button(
-            _hist_top, text="초기화",
-            bg=DARK_HEADER, fg="#FF6666",
-            activebackground=DARK_HEADER, activeforeground="#FF4444",
-            bd=0, relief="flat", font=("Segoe UI", 7), cursor="hand2",
-            command=_clear_history).pack(side="right", padx=(0, 6), pady=2)
-        _hist_sum_lbl = tk.Label(
-            _hist_top, text="— 거래 내역 없음 —",
-            bg=DARK_HEADER, fg=DIM_TEXT,
-            font=("Consolas", 7), anchor="center")
-        _hist_sum_lbl.pack(side="left", fill="x", expand=True, padx=4)
-        tk.Frame(hist_f, bg="#1A1A2A", height=1).pack(fill="x")
-
-        # 컬럼 헤더 행
-        _COL_CONF = [
-            ("시각",    10, "center"),
-            ("심볼",     9, "center"),
-            ("진입가",   9, "e"),
-            ("청산가",   9, "e"),
-            ("수익률",   8, "e"),
-            ("수익금",   9, "e"),
-            ("누적손익",  9, "e"),
-            ("보유",     6, "center"),
-            ("청산사유",  0, "w"),
-        ]
-        col_hdr_f = tk.Frame(hist_f, bg="#0F0F1A")
-        col_hdr_f.pack(fill="x")
-        for _cn, _cw, _ca in _COL_CONF:
-            _kw = {"bg": "#0F0F1A", "fg": DIM_TEXT,
-                   "font": ("Consolas", 6, "bold"), "anchor": _ca}
-            if _cw == 0:
-                tk.Label(col_hdr_f, text=_cn, **_kw).pack(
-                    side="left", fill="x", expand=True, padx=2)
-            else:
-                tk.Label(col_hdr_f, text=_cn, width=_cw, **_kw).pack(
-                    side="left", padx=1)
-        tk.Frame(hist_f, bg="#2A2A3A", height=1).pack(fill="x")
-
-        # 스크롤 가능 테이블 영역
-        _hist_outer = tk.Frame(hist_f, bg=DARK_BG)
-        _hist_outer.pack(fill="both", expand=True)
-        _hist_cv   = tk.Canvas(_hist_outer, bg=DARK_BG, highlightthickness=0)
-        _hist_sb   = tk.Scrollbar(_hist_outer, orient="vertical",
-                                  command=_hist_cv.yview)
-        _hist_cv.configure(yscrollcommand=_hist_sb.set)
-        _hist_sb.pack(side="right", fill="y")
-        _hist_cv.pack(side="left", fill="both", expand=True)
-        _hist_inner = tk.Frame(_hist_cv, bg=DARK_BG)
-        _hist_win   = _hist_cv.create_window((0, 0), window=_hist_inner, anchor="nw")
-        _hist_inner.bind("<Configure>",
-                         lambda e: _hist_cv.configure(
-                             scrollregion=_hist_cv.bbox("all")))
-        _hist_cv.bind("<Configure>",
-                      lambda e: _hist_cv.itemconfigure(_hist_win, width=e.width))
-
-        def _fmt_ts(ts: float) -> str:
-            if ts <= 0:
-                return "—"
-            try:
-                import datetime as _dt
-                return _dt.datetime.fromtimestamp(ts).strftime("%m/%d %H:%M")
-            except Exception:
-                return "—"
-
-        def _fmt_hold(et: float, xt: float) -> str:
-            if et <= 0 or xt <= 0:
-                return "—"
-            s = int(xt - et)
-            if s < 60:
-                return f"{s}s"
-            if s < 3600:
-                return f"{s // 60}m"
-            return f"{s // 3600}h{(s % 3600) // 60}m"
-
-        def _fmt_reason(rec: dict) -> str:
-            reason = rec.get("reason", "")
-            phase  = rec.get("phase", 1)
-            pc     = rec.get("partial_closed", False)
-            if reason == "강제 청산":
-                return f"강제청산(P{phase})"
-            if "SL" in reason or "손절" in reason:
-                if phase == 1:
-                    return "Phase1 손절"
-                if phase == 2:
-                    return "Phase2 BEP"
-                if phase == 3:
-                    return "P3+부분익절" if pc else "Phase3 트레일"
-            return reason or "청산"
-
-        def _redraw_hist():
-            hist_data = (self._long_trade_history if side == "long"
-                         else self._short_trade_history)
-            if not hist_data:
-                _hist_sum_lbl.configure(text="— 거래 내역 없음 —", fg=DIM_TEXT)
-            else:
-                total    = len(hist_data)
-                wins     = sum(1 for t in hist_data if t["pnl_pct"] > 0)
-                wr       = wins / total * 100
-                cum_pct  = sum(t["pnl_pct"]  for t in hist_data)
-                cum_usdt = sum(t["pnl_usdt"] for t in hist_data)
-                sc = POSITIVE if cum_usdt >= 0 else NEGATIVE
-                _hist_sum_lbl.configure(
-                    text=(f"총 {total}거래  │  승률 {wr:.1f}%"
-                          f"  │  {cum_pct:+.2f}%  │  {cum_usdt:+.2f}U"),
-                    fg=sc)
-            for w in _hist_inner.winfo_children():
-                w.destroy()
-            cum = 0.0
-            for i, rec in enumerate(hist_data):
-                cum    += rec["pnl_usdt"]
-                pc_val  = rec["pnl_pct"]
-                pu_val  = rec["pnl_usdt"]
-                bg      = DARK_ROW_ODD if i % 2 == 0 else DARK_ROW_EVN
-                pc_col  = POSITIVE if pc_val > 0 else (NEGATIVE if pc_val < 0 else DIM_TEXT)
-                cu_col  = POSITIVE if cum   >= 0 else NEGATIVE
-                row     = tk.Frame(_hist_inner, bg=bg)
-                row.pack(fill="x")
-                cells = [
-                    (_fmt_ts(rec.get("entry_time", 0)),           10, "center", DIM_TEXT),
-                    (rec.get("symbol", "—"),                        9, "center", DARK_TEXT),
-                    (f"{rec['entry']:.4g}",                         9, "e",      DARK_TEXT),
-                    (f"{rec['exit']:.4g}",                          9, "e",      DARK_TEXT),
-                    (f"{pc_val:+.2f}%",                             8, "e",      pc_col),
-                    (f"{pu_val:+.3f}U",                             9, "e",      pc_col),
-                    (f"{cum:+.3f}U",                                9, "e",      cu_col),
-                    (_fmt_hold(rec.get("entry_time", 0),
-                               rec.get("exit_time",  0)),           6, "center", DIM_TEXT),
-                    (_fmt_reason(rec),                              0, "w",      DIM_TEXT),
-                ]
-                for txt, cw, anch, fg in cells:
-                    kw = {"bg": bg, "fg": fg,
-                          "font": ("Consolas", 7), "anchor": anch, "padx": 1}
-                    if cw == 0:
-                        tk.Label(row, text=txt, **kw).pack(
-                            side="left", fill="x", expand=True)
-                    else:
-                        tk.Label(row, text=txt, width=cw, **kw).pack(side="left")
-            try:
-                _hist_cv.update_idletasks()
-                _hist_cv.configure(scrollregion=_hist_cv.bbox("all"))
-            except Exception:
-                pass
-        # ── 패널 위젯 참조 저장 ──────────────────────────────────
-        _panel_ref = {
-            "hdr":           hdr,
-            "title_lbl":     _title_lbl,
-            "state_lbl":     _state_lbl,
-            "status_lbl":    _status_lbl_w,
-            "dot_lbl":       _dot_lbl_w,
-            "pred_lbl":      _pred_lbl_w,
-            "chart_cv":      _chart_cv,
-            "hdr_bg":        hdr_bg,
-            "hdr_fg":        hdr_fg,
-            "engine_state":  engine_state,
-            "state_col":     state_col,
-            # 1초 P&L 폴링 갱신 대상 위젯
-            "pnl_text_lbl":       _pnl_text_lbl,
-            "pnl_bar_cv":         pnl_cv,
-            "foot_gain_title_lbl": _foot_gain_title_lbl,
-            "foot_pnl_title_lbl":  _foot_pnl_title_lbl,
-            "foot_usdt_lbl":      _foot_usdt_lbl,
-            "foot_pnl_lbl":       _foot_pnl_lbl,
-            "hist_redraw":        _redraw_hist,
-        }
-        if side == "long":
-            self._long_panel = _panel_ref
-        else:
-            self._short_panel = _panel_ref
+        self._show_strategy_panel("")
 
     def on_app_start(self) -> None:
         """헤더 [START] 버튼 클릭 시 — 대기 모드 진입."""
@@ -941,64 +617,26 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                 text="코인 심볼 및 전략을 선택하세요!", fg=YELLOW)
 
     def on_app_stop(self) -> None:
-        """헤더 [STOP] 버튼 클릭 시 — 대기 모드 해제."""
+        """헤더 [STOP] — 대기 모드 해제. 거래 세션 중(가동·일시정지)이면 [거래 정지]와 같게
+        엔진 정지 → 거래 팝업 닫기 → 심볼 클리어 (포지션 청산은 main.on_stop이 먼저 _run_force_close로 마침)."""
         self._app_started = False
         if self._trading_active:
-            self._trading_active = False
-            self._trade_btn.configure(
-                text="  거래 활성화  ",
-                bg="#252525", fg="#888888",
-                activebackground="#303030", activeforeground=DARK_TEXT,
-                state="disabled", cursor="arrow")
-            if self._engine is not None:
-                self._engine.stop()
+            self._end_session()
         self._update_engine_panels()
         if not self._shared_sym.get():
             self._update_position_indicator(None)
 
     def force_close_all_positions(self) -> None:
-        """헤더 [forced liquidation] — 포지션 강제 청산 → 엔진 정지 → 심볼 유지."""
+        """헤더 [forced liquidation] — 거래 팝업 [포지션 정리]와 같게: 청산 → 일시정지 (팝업·심볼 유지).
+        일시정지 중·청산 진행 중·거래 세션이 아니면 아무것도 하지 않음."""
         if self._engine is None:
             return
-        if not self._engine.has_open_positions():
-            return
-
-        def _on_liq_success():
-            self._trading_active = False
-            if self._engine is not None:
-                self._engine.stop()
-            self._trade_btn.configure(
-                text="  거래 활성화  ",
-                bg="#0A2A12", fg=POSITIVE,
-                activebackground="#0A3A18", activeforeground=POSITIVE,
-                state="normal")
-            if self._shared_sym.get():
-                self._clear_btn.configure(state="normal")
-            if self._last_sig_lbl is not None:
-                try:
-                    self._last_sig_lbl.configure(
-                        text="🔴  강제 청산 완료", fg=YELLOW)
-                except Exception:
-                    pass
-            self._update_engine_panels()
-
-        def _on_liq_fail(results: dict):
-            self._on_force_close_done(results)
-
-        def _bg() -> None:
-            results = self._engine.force_close_all()
-            any_fail = (results.get("long") == "실패" or results.get("short") == "실패")
-            if any_fail:
-                self.after(0, lambda: _on_liq_fail(results))
-            else:
-                self.after(0, _on_liq_success)
-
-        _threading.Thread(target=_bg, daemon=True).start()
+        self._close_positions_and_pause()
 
     def _on_force_close_done(self, results: dict) -> None:
-        """강제 청산 결과 UI 반영 (메인 스레드 전용)."""
+        """강제 청산 결과 UI 반영 (메인 스레드 전용) — 거래 팝업 롱·숏 상자와 중앙 라벨."""
         for side, panel in (("long", self._long_panel), ("short", self._short_panel)):
-            if panel is None:
+            if not panel:
                 continue
             res = results.get(side, "없음")
             if res == "없음":
@@ -1014,7 +652,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                         text="⚠  강제 청산 실패  —  수동 확인 필요", fg=NEGATIVE)
                     panel["pred_lbl"].configure(
                         text="강제 청산 실패\n재시도 필요", fg=NEGATIVE)
-            except Exception:
+            except tk.TclError:
                 pass
         if self._last_sig_lbl is not None:
             long_r  = results.get("long",  "없음")
@@ -1028,26 +666,22 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
                 elif any_fail:
                     self._last_sig_lbl.configure(
                         text="⚠  강제 청산 실패  —  수동 확인 필요", fg=NEGATIVE)
-            except Exception:
+            except tk.TclError:
                 pass
+        if self._close_failed(results):
+            self._trade_popup_warn("⚠  강제 청산 실패 — 수동 확인 필요 (엔진은 계속 가동 중)")
 
     def force_stop_with_liquidation(
         self,
         on_success: "callable",
         on_fail:    "callable",
     ) -> None:
-        """[STOP] 버튼 전용 — 포지션 강제 청산 후 성공 시 on_success(), 실패 시 on_fail(results)."""
+        """[STOP] 버튼 전용 — 포지션 강제 청산 후 성공 시 on_success(), 실패 시 on_fail(results).
+        팝업에서 청산이 진행 중이면 새 주문 없이 그 결과로 이어감 (_run_force_close)."""
         if self._engine is None:
             on_success()
             return
-        def _bg() -> None:
-            results  = self._engine.force_close_all()
-            any_fail = (results.get("long") == "실패" or results.get("short") == "실패")
-            if any_fail:
-                self.after(0, lambda: on_fail(results))
-            else:
-                self.after(0, on_success)
-        _threading.Thread(target=_bg, daemon=True).start()
+        self._run_force_close(lambda r: on_fail(r) if self._close_failed(r) else on_success())
 
     # ──────────────────────────────────────────────────────────────
     # [C] 거래 내역 파일 영속화 (보완 2)
@@ -1122,13 +756,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         else:
             self._short_trade_history.insert(0, record)
         self._save_trade_history()  # [C] 파일에 즉시 저장 (보완 2)
-        panel = self._long_panel if side == "long" else self._short_panel
-        redraw_fn = panel.get("hist_redraw") if panel else None
-        if redraw_fn:
-            try:
-                redraw_fn()
-            except Exception:
-                pass
+        self._trade_popup_hist_redraw()   # 거래 팝업 [거래 내역] 탭 (열려 있을 때만)
 
     # ══════════════════════════════════════════════════════════════
     # 1초 P&L 폴링 루프 — 하단 푸터 + 모니터링 진행 바 갱신
@@ -1241,7 +869,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         blk_long  = (_state.last_blocked_long  or "") if _state else ""
         blk_short = (_state.last_blocked_short or "") if _state else ""
 
-        if not self._trading_active or not sym:
+        if not self._trading_active or self._paused or not sym:
             trading_on = False
             direction  = None
         else:
@@ -1322,12 +950,12 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
             _hbg, _tfg = panel["hdr_bg"], panel["hdr_fg"]
             if side == "long":
                 _st  = "🟢  롱 포지션 보유 중";  _sc = POSITIVE
-                _sl  = (f"📈  진입가 {entry:.4g}  |  SL {sl:.4g}\n수량 {qty:.4g}  |  {phase_txt}"
+                _sl  = (f"📈  진입가 {self._tp_px(entry)}  |  SL {self._tp_px(sl)}\n수량 {qty:g}  |  {phase_txt}"
                         if entry > 0 else "📈  롱 포지션 보유 중")
                 _slc = POSITIVE
             else:
                 _st  = "🔴  숏 포지션 보유 중";  _sc = NEGATIVE
-                _sl  = (f"📉  진입가 {entry:.4g}  |  SL {sl:.4g}\n수량 {qty:.4g}  |  {phase_txt}"
+                _sl  = (f"📉  진입가 {self._tp_px(entry)}  |  SL {self._tp_px(sl)}\n수량 {qty:g}  |  {phase_txt}"
                         if entry > 0 else "📉  숏 포지션 보유 중")
                 _slc = NEGATIVE
             _dot = "●";  _dc = POSITIVE if side == "long" else NEGATIVE
@@ -1343,7 +971,7 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
 
             _hbg, _tfg = DARK_HEADER, DIM_TEXT
             _st   = "⏸  청산 완료  —  신호 대기";  _sc = DIM_TEXT
-            _sl   = (f"🔴  {reason}  |  체결가 {ep:.4g}"
+            _sl   = (f"🔴  {reason}  |  체결가 {self._tp_px(ep)}"
                      if ep > 0 else f"🔴  {reason}")
             _slc  = YELLOW
             _dot  = "○";  _dc = DIM_TEXT
@@ -1366,12 +994,12 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
             _hbg, _tfg = DARK_HEADER, YELLOW
             if side == "long":
                 _st  = "⚠  청산 중  —  롱 포지션 유지 중";  _sc  = YELLOW
-                _sl  = (f"📌  진입가 {entry:.4g}  |  SL {sl:.4g}  (Binance 보호 중)"
+                _sl  = (f"📌  진입가 {self._tp_px(entry)}  |  SL {self._tp_px(sl)}  (Binance 보호 중)"
                         if entry > 0 else "📌  롱 포지션 유지 중  (Binance 보호 중)")
                 _slc = YELLOW
             else:
                 _st  = "⚠  청산 중  —  숏 포지션 유지 중";  _sc  = YELLOW
-                _sl  = (f"📌  진입가 {entry:.4g}  |  SL {sl:.4g}  (Binance 보호 중)"
+                _sl  = (f"📌  진입가 {self._tp_px(entry)}  |  SL {self._tp_px(sl)}  (Binance 보호 중)"
                         if entry > 0 else "📌  숏 포지션 유지 중  (Binance 보호 중)")
                 _slc = YELLOW
             _dot = "●";  _dc = YELLOW
@@ -1380,8 +1008,12 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         # ── ③ 거래 비활성 ─────────────────────────────────────────
         elif not trading_on:
             _hbg, _tfg = DARK_HEADER, DIM_TEXT
-            _st  = "⏸  비활성  —  대기 중";  _sc  = DIM_TEXT
-            _sl  = "M4 진입 신호 대기  |  엔진 비활성";  _slc = DIM_TEXT
+            if self._paused:
+                _st  = "⏸  일시정지  —  [거래 재실행] 대기";  _sc  = YELLOW
+                _sl  = "엔진 멈춤  |  신규 진입 없음";  _slc = DIM_TEXT
+            else:
+                _st  = "⏸  비활성  —  대기 중";  _sc  = DIM_TEXT
+                _sl  = "M4 진입 신호 대기  |  엔진 비활성";  _slc = DIM_TEXT
             _dot, _dc = "○", DIM_TEXT
             _pt  = ("롱 엔진 대기  —  전략 우선순위 외" if side == "long"
                     else "숏 엔진 대기  —  전략 우선순위 외");  _pc = DIM_TEXT
@@ -1445,260 +1077,49 @@ class BottomModuleMockup(CenterCtrlMixin, StrategyPopupMixin, HeaderUiMixin, tk.
         panel["pred_lbl"].configure(text=_pt, fg=_pc)
 
     # ──────────────────────────────────────────────────────────────
-    # 실OHLCV 가격 차트 (롱/숏 패널 공용)
+    # 청산 감지 → 거래 내역 기록 · 청산 결과 30초 표시
     # ──────────────────────────────────────────────────────────────
-    def _init_price_chart(self, parent: tk.Frame) -> tk.Canvas:
-        """가격 차트 캔버스 생성 — 초기 플레이스홀더 상태."""
-        cv = tk.Canvas(parent, bg="#0D0D0D", highlightthickness=0)
-        cv.pack(fill="both", expand=True)
-
-        def _ph(e=None) -> None:
-            cv.delete("all")
-            W = cv.winfo_width();  H = cv.winfo_height()
-            if W < 10 or H < 10:
-                return
-            cv.create_text(W // 2, H // 2,
-                           text="— 심볼 선택 후 로드 —",
-                           fill=DIM_TEXT, font=("Segoe UI", 9))
-        cv.bind("<Configure>", _ph)
-        cv.after(80, _ph)
-        return cv
-
-    def _redraw_price_chart(self, cv: tk.Canvas, ohlcv: list,
-                             entry_price: float = 0.0,
-                             sl_price:    float = 0.0,
-                             pnl_pct:     float = 0.0,
-                             side:        str   = "",
-                             exit_price:  float = 0.0,
-                             exit_reason: str   = "") -> None:
-        """실OHLCV 캔들 차트 갱신 + 포지션 오버레이.
-        entry_price > 0, exit_price == 0: OPEN 상태 — 진입선·SL선·P&L
-        entry_price > 0, exit_price  > 0: CLOSED 상태 — 진입선·청산선·최종P&L
-        """
-        try:
-            cv.delete("all")
-            W = cv.winfo_width();  H = cv.winfo_height()
-            if W < 20 or H < 20:
-                return
-            if not ohlcv:
-                cv.create_text(W // 2, H // 2, text="데이터 로딩 중...",
-                               fill=DIM_TEXT, font=("Segoe UI", 9))
-                return
-
-            PAD_L, PAD_R, PAD_T, PAD_B = 2, 36, 6, 4
-            has_pos    = entry_price > 0
-            is_closed  = has_pos and exit_price > 0
-
-            # ── 가격 범위 (진입가·SL·청산가 포함) ────────────────
-            n  = len(ohlcv)
-            lo = min(c["l"] for c in ohlcv)
-            hi = max(c["h"] for c in ohlcv)
-            if has_pos:
-                lo = min(lo, entry_price * 0.995)
-                hi = max(hi, entry_price * 1.005)
-            if sl_price > 0:
-                lo = min(lo, sl_price * 0.995)
-            if exit_price > 0:
-                lo = min(lo, exit_price * 0.995)
-                hi = max(hi, exit_price * 1.005)
-            rng = hi - lo or (hi * 0.001) or 1.0
-
-            def py(p: float) -> float:
-                return PAD_T + (1.0 - (p - lo) / rng) * (H - PAD_T - PAD_B)
-
-            bw     = (W - PAD_L - PAD_R) / max(n, 1)
-            body_w = max(1.0, bw * 0.55)
-
-            # ── 그리드 (4단) ─────────────────────────────────
-            for step in range(5):
-                y = PAD_T + step * (H - PAD_T - PAD_B) / 4
-                p = hi - step * rng / 4
-                cv.create_line(PAD_L, y, W - PAD_R, y, fill="#1A1A1A", width=1)
-                cv.create_text(W - 1, y, text=f"{p:,.2f}",
-                               fill="#3A3A3A", font=("Consolas", 5), anchor="ne")
-
-            # ── P&L 구간 채우기 ───────────────────────────────
-            if has_pos:
-                # CLOSED: 진입가 ~ 청산가 / OPEN: 진입가 ~ 현재가
-                ref_price = exit_price if is_closed else ohlcv[-1]["c"]
-                y_entry   = py(entry_price)
-                y_ref     = py(ref_price)
-                fy1, fy2  = sorted([y_entry, y_ref])
-                is_profit = (ref_price >= entry_price and side == "long") or \
-                            (ref_price <= entry_price and side == "short")
-                zone_col  = "#0A3020" if is_profit else "#300A0A"
-                cv.create_rectangle(PAD_L, fy1, W - PAD_R, fy2,
-                                     fill=zone_col, outline="")
-
-            # ── 캔들 ─────────────────────────────────────────
-            for i, bar in enumerate(ohlcv):
-                x   = PAD_L + (i + 0.5) * bw
-                o   = bar["o"];  h_p = bar["h"]
-                l_p = bar["l"];  c   = bar["c"]
-                col = POSITIVE if c >= o else NEGATIVE
-                cv.create_line(x, py(h_p), x, py(l_p), fill=col, width=1)
-                y1, y2 = sorted([py(o), py(c)])
-                if y2 - y1 < 1:
-                    y2 = y1 + 1
-                cv.create_rectangle(x - body_w / 2, y1,
-                                     x + body_w / 2, y2,
-                                     fill=col, outline="")
-
-            # ── 최신 종가 점선 + 가격 ─────────────────────────
-            last_c  = ohlcv[-1]["c"]
-            y_last  = py(last_c)
-            cv.create_line(PAD_L, y_last, W - PAD_R, y_last,
-                           fill="#3A3A3A", width=1, dash=(2, 4))
-            col_last = POSITIVE if ohlcv[-1]["c"] >= ohlcv[-1]["o"] else NEGATIVE
-            cv.create_text(W - 1, y_last, text=f"{last_c:,.2f}",
-                           fill=col_last, font=("Consolas", 6, "bold"), anchor="ne")
-
-            # ── 포지션 오버레이 ───────────────────────────────
-            if has_pos:
-                entry_col = POSITIVE if side == "long" else NEGATIVE
-                y_entry   = py(entry_price)
-
-                # 진입가 수평선 + 라벨
-                cv.create_line(PAD_L, y_entry, W - PAD_R, y_entry,
-                               fill=entry_col, width=1)
-                cv.create_text(PAD_L + 2, y_entry,
-                               text=f"진입  {entry_price:,.2f}",
-                               fill=entry_col,
-                               font=("Consolas", 5, "bold"), anchor="sw")
-
-                if is_closed:
-                    # 청산가 수평선 + 사유 라벨 (흰색 실선)
-                    y_exit = py(exit_price)
-                    cv.create_line(PAD_L, y_exit, W - PAD_R, y_exit,
-                                   fill="#DDDDDD", width=1)
-                    reason_lbl = exit_reason if exit_reason else "청산"
-                    cv.create_text(PAD_L + 2, y_exit,
-                                   text=f"청산  {exit_price:,.2f}  [{reason_lbl}]",
-                                   fill="#DDDDDD",
-                                   font=("Consolas", 5, "bold"), anchor="nw")
-                else:
-                    # SL 점선 + 라벨 (주황색)
-                    if sl_price > 0:
-                        y_sl = py(sl_price)
-                        cv.create_line(PAD_L, y_sl, W - PAD_R, y_sl,
-                                       fill="#FF8800", width=1, dash=(3, 3))
-                        cv.create_text(PAD_L + 2, y_sl,
-                                       text="SL", fill="#FF8800",
-                                       font=("Consolas", 5), anchor="nw")
-
-                # P&L% 상단 중앙 표시
-                sign    = "+" if pnl_pct >= 0 else ""
-                pnl_col = (POSITIVE if pnl_pct > 0
-                           else (NEGATIVE if pnl_pct < 0 else DIM_TEXT))
-                closed_tag = "  [종료]" if is_closed else ""
-                cv.create_text(W // 2, PAD_T,
-                               text=f"{sign}{pnl_pct:.2f}%{closed_tag}",
-                               fill=pnl_col,
-                               font=("Consolas", 8, "bold"), anchor="n")
-        except Exception:
-            pass
-
-    def _update_price_charts(self) -> None:
-        """선택 심볼 실OHLCV 데이터로 롱/숏 차트 갱신 (2초 폴링마다 호출).
-        OPEN: 진입가·SL·P&L 오버레이.
-        CLOSED(30초): 청산가·청산사유·P&L 오버레이.
-        """
-        now   = time.time()
-        sym   = self._shared_sym.get()
-        ohlcv = generate_ohlcv(sym, n=60, interval="5m") if sym else []
-
-        _state     = self._engine.get_state() if self._engine else None
-        _long_pos  = _state.long_pos  if _state else None
-        _short_pos = _state.short_pos if _state else None
-
-        pairs = (
-            ("long",  self._long_panel,  _long_pos),
-            ("short", self._short_panel, _short_pos),
-        )
-        for side, panel, pos in pairs:
-            cv = panel.get("chart_cv") if panel else None
-            if not cv:
+    def _track_closed_positions(self) -> None:
+        """0.5초 폴링 — 엔진 포지션이 CLOSED로 바뀌면 거래 내역 기록 + 청산 결과 30초 표시 (_exit_cache).
+        거래 팝업·차트와 무관하게 동작 (기존: 롱·숏 차트 그리기 안에서만 기록).
+        같은 청산(진입·청산 시각)은 한 번만 처리 — 엔진이 다음 설정 전까지 CLOSED를 유지해
+        30초가 지나면 청산 표시가 다시 켜지던 문제 수정 (2026-12-30 재현)."""
+        if self._engine is None:
+            return
+        now = time.time()
+        _state = self._engine.get_state()
+        for side, pos in (("long", _state.long_pos), ("short", _state.short_pos)):
+            pos_state = pos.state if pos is not None else None
+            if pos_state != PositionState.CLOSED:
+                self._exit_cache.pop(side, None)          # OPEN·IDLE·PENDING → 지난 청산 표시 제거
                 continue
-            try:
-                if not sym:
-                    cv.delete("all")
-                    W = cv.winfo_width();  H = cv.winfo_height()
-                    if W > 10 and H > 10:
-                        cv.create_text(W // 2, H // 2,
-                                       text="— 심볼 선택 후 로드 —",
-                                       fill=DIM_TEXT, font=("Segoe UI", 9))
-                    continue
-
-                try:
-                    pos_state = pos.state if pos is not None else None
-                except Exception:
-                    pos_state = None
-
-                if pos_state == PositionState.OPEN:
-                    # 포지션 활성 → exit_cache 초기화(재진입 시 이전 캐시 제거)
-                    self._exit_cache.pop(side, None)
-                    self._redraw_price_chart(cv, ohlcv,
-                                             entry_price=pos.entry_price,
-                                             sl_price=pos.current_sl,
-                                             pnl_pct=pos.pnl_pct,
-                                             side=side)
-                    continue
-
-                if pos_state == PositionState.CLOSED:
-                    # 최초 CLOSED 감지 시 exit_cache 저장 + 거래 내역 기록
-                    if side not in self._exit_cache:
-                        try:
-                            ep  = pos.exit_price     if pos.exit_price  > 0 else 0.0
-                            er  = pos.exit_reason    if pos.exit_reason else ""
-                            et  = getattr(pos, "entry_time",     0.0)
-                            xt  = getattr(pos, "exit_time",      0.0)
-                            ph  = getattr(pos, "phase",          1)
-                            pc  = getattr(pos, "partial_closed", False)
-                            pu  = pos.pnl_usdt
-                            sm  = getattr(pos, "signal_mark",        0.0)
-                            es  = getattr(pos, "entry_slip_pct",     None)
-                            xtp = getattr(pos, "exit_trigger_price", 0.0)
-                            xs  = getattr(pos, "exit_slip_pct",      None)
-                        except AttributeError:
-                            ep, er, et, xt, ph, pc, pu = 0.0, "", 0.0, 0.0, 1, False, 0.0
-                            sm, es, xtp, xs = 0.0, None, 0.0, None
-                        if ep > 0:
-                            self._exit_cache[side] = {
-                                "entry":  pos.entry_price,
-                                "exit":   ep,
-                                "pnl":    pos.pnl_pct,
-                                "reason": er,
-                                "until":  now + 30.0,
-                            }
-                            _rec_key = (side, et, xt)
-                            if _rec_key not in self._recorded_trades:
-                                self._recorded_trades.add(_rec_key)
-                                self._record_trade(
-                                    side, sym,
-                                    pos.entry_price, ep,
-                                    pos.pnl_pct, pu,
-                                    er, ph, pc, et, xt,
-                                    sm, es, xtp, xs)
-
-                # IDLE 또는 PENDING → exit_cache 제거
-                if pos_state not in (PositionState.OPEN, PositionState.CLOSED):
-                    self._exit_cache.pop(side, None)
-
-                cached = self._exit_cache.get(side)
-                if cached and now < cached["until"]:
-                    self._redraw_price_chart(cv, ohlcv,
-                                             entry_price=cached["entry"],
-                                             sl_price=0.0,
-                                             pnl_pct=cached["pnl"],
-                                             side=side,
-                                             exit_price=cached["exit"],
-                                             exit_reason=cached["reason"])
-                else:
-                    if cached and now >= cached["until"]:
-                        self._exit_cache.pop(side, None)
-                    self._redraw_price_chart(cv, ohlcv)
-            except tk.TclError:
-                pass
+            et = getattr(pos, "entry_time", 0.0)
+            xt = getattr(pos, "exit_time",  0.0)
+            cached = self._exit_cache.get(side)
+            if cached is not None and cached.get("key") == (et, xt):
+                continue                                  # 이미 처리한 청산 (30초 지나도 다시 켜지 않음)
+            ep = pos.exit_price if pos.exit_price > 0 else 0.0
+            if ep <= 0:
+                continue
+            self._exit_cache[side] = {
+                "key":    (et, xt),
+                "entry":  pos.entry_price,
+                "exit":   ep,
+                "pnl":    pos.pnl_pct,
+                "reason": pos.exit_reason or "",
+                "until":  now + 30.0,
+            }
+            _rec_key = (side, et, xt)
+            if _rec_key not in self._recorded_trades:
+                self._recorded_trades.add(_rec_key)
+                self._record_trade(
+                    side, pos.symbol or self._shared_sym.get(),
+                    pos.entry_price, ep,
+                    pos.pnl_pct, pos.pnl_usdt,
+                    pos.exit_reason or "", getattr(pos, "phase", 1), getattr(pos, "partial_closed", False),
+                    et, xt,
+                    getattr(pos, "signal_mark", 0.0), getattr(pos, "entry_slip_pct", None),
+                    getattr(pos, "exit_trigger_price", 0.0), getattr(pos, "exit_slip_pct", None))
 
 
 # ── Entry ─────────────────────────────────────────────────────────

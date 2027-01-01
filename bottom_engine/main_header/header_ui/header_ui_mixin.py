@@ -60,19 +60,6 @@ class HeaderUiMixin:
 
         tk.Frame(sec_mid, bg=DARK_HEADER).pack(side="left", expand=True)
 
-        self._strategy_btn = tk.Button(
-            inner,
-            text="  Selected Coin Symbol M4 Strategy  /  Applied Backtest  ",
-            bg="#252525", fg="#888888",
-            activebackground="#303030", activeforeground=DARK_TEXT,
-            font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=2,
-            cursor="arrow", state="disabled",
-            command=self._open_strategy_window)
-        self._strategy_btn.pack(side="left")
-
-        tk.Frame(inner, bg="#333333", width=1).pack(
-            side="left", fill="y", pady=4, padx=10)
-
         self._strategy_msg = tk.Label(
             inner, text="  — 전략 미설정 —  ",
             bg=DARK_HEADER, fg=DIM_TEXT,

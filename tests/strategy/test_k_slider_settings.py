@@ -306,14 +306,14 @@ def test_confirm_strategy_blocks_invalid_and_saves_values(root, monkeypatch):
         setattr(o, n, types.SimpleNamespace(configure=lambda **k: None))
     o._shared_sym = types.SimpleNamespace(get=lambda: "")
     o._update_param_info_lbl = lambda: None
-    win = types.SimpleNamespace(destroy=lambda: None)
+    o._engine_live = lambda: False; o._trading_active = False; o._trade_popup_refresh = lambda: None
     monkeypatch.setattr(bp, "StrategyLoader", types.SimpleNamespace(load=lambda m: None))
     o._set_k_vars("Sharp rise", None)
     o._k_vars["k_long_entry"].set(85)
-    bp.BottomModuleMockup._confirm_strategy(o, win, "Sharp rise")
+    bp.BottomModuleMockup._confirm_strategy(o, "Sharp rise")
     assert warned and o._strategy_ready is False
     o._k_vars["k_long_entry"].set(35); o._k_vars["k_long_exit"].set(75)
-    bp.BottomModuleMockup._confirm_strategy(o, win, "Sharp rise")
+    bp.BottomModuleMockup._confirm_strategy(o, "Sharp rise")
     assert o._strategy_ready is True
     ap = o._applied_params
     assert (ap["k_long_entry"], ap["k_short_entry"], ap["k_long_exit"], ap["k_short_exit"]) == (35.0, None, 75.0, 20.0)

@@ -94,17 +94,15 @@ def _backtest_result_to_dict(result: "BacktestResult") -> dict:  # type: ignore[
 
 class StrategyPopupMixin:
     # ══════════════════════════════════════════════════════════════
-    def _open_strategy_window(self) -> None:
+    def _build_strategy_panel(self, parent: tk.Frame) -> None:
+        """하단 1열 — 배정 심볼의 M4 진입 전략(Stoch RSI 수동) 설정 및 백테스팅.
+        (2027-01-01 하단 재배치 2안: 기존 팝업 창 내용을 1열에 직접 배치, 심볼 배정·교체 때 새로 그림)"""
         sym = self._shared_sym.get()
         if not sym:
             return
 
-        win = tk.Toplevel(self)
-        win.title(f"🧠  {sym} — M4 진입 전략 (Stoch RSI 수동) 설정 및 백테스팅")
-        win.configure(bg=DARK_BG)
-        win.geometry("1320x640")
-        win.minsize(1200, 560)
-        win.grab_set()
+        win = tk.Frame(parent, bg=DARK_BG)
+        win.pack(fill="both", expand=True)
 
         avail_days_ref:      list = [90]
         _bars_ref:           list = [[]]    # [list[HistoricalBar]] — 로딩 완료 후 채워짐
@@ -113,54 +111,8 @@ class StrategyPopupMixin:
 
         # ── ① 하단 푸터 — 3단 구조 (side="bottom" 역순 pack) ─────
 
-        # [최하단] 전략 확정 행
-        footer_confirm = tk.Frame(win, bg=DARK_HEADER, pady=6)
-        footer_confirm.pack(fill="x", side="bottom")
-        tk.Frame(footer_confirm, bg="#2A2A2A", height=1).pack(fill="x")
-        tk.Button(footer_confirm,
-                  text="  ✅  전략 확정 및 적용  ",
-                  bg="#0A2A12", fg=POSITIVE,
-                  activebackground="#0A3A18", activeforeground=POSITIVE,
-                  font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=4,
-                  cursor="hand2",
-                  command=lambda: self._confirm_strategy(win, _selected_sort_ref[0])
-                  ).pack(anchor="center", pady=(4, 0))
-
-        # [중간] 백테스팅 결과 요약 (항상 표시 — 백테스팅 전: "—", 후: 실제값)
-        footer_mid = tk.Frame(win, bg=DARK_PANEL, pady=4)
-        footer_mid.pack(fill="x", side="bottom")
-        tk.Frame(footer_mid, bg="#2A2A2A", height=1).pack(fill="x")
-
-        _stat_label_items = [
-            ("M4 진입 적중도",         "hit"),
-            ("단일 거래 최대 수익률", "max"),
-            ("기간 총 수익률",        "total"),
-            ("예상 USDT 총손익",      "total_usdt"),
-        ]
-        _stat_rows: list[dict] = []
-        for lbl_text, key in _stat_label_items:
-            sr = tk.Frame(footer_mid, bg=DARK_PANEL)
-            sr.pack(fill="x", padx=16, pady=1)
-            tk.Label(sr, text=f"  ●  {lbl_text}",
-                     bg=DARK_PANEL, fg=DIM_TEXT,
-                     font=("Segoe UI", 7, "bold"),
-                     width=22, anchor="w").pack(side="left")
-            long_lbl = tk.Label(sr, text="롱 :   —",
-                                bg=DARK_PANEL, fg=DIM_TEXT,
-                                font=("Consolas", 8, "bold"),
-                                width=14, anchor="center")
-            long_lbl.pack(side="left", padx=(12, 4))
-            short_lbl = tk.Label(sr, text="숏 :   —",
-                                 bg=DARK_PANEL, fg=DIM_TEXT,
-                                 font=("Consolas", 8, "bold"),
-                                 width=14, anchor="center")
-            short_lbl.pack(side="left", padx=(4, 0))
-            _stat_rows.append({"long": long_lbl, "short": short_lbl, "key": key})
-
-        tk.Frame(footer_mid, bg="#2A2A2A", height=1).pack(fill="x")
-
-        # [상단] 백테스팅 버튼 행
-        footer_row1 = tk.Frame(win, bg=DARK_HEADER, pady=6)
+        # [최하단] 버튼 한 줄 — Funds·SL · 전략 비교·백테스팅 · 재실행·전략 확정 (결과 요약은 [📈 결과 요약] 탭)
+        footer_row1 = tk.Frame(win, bg=DARK_HEADER, pady=2)
         footer_row1.pack(fill="x", side="bottom")
         tk.Frame(footer_row1, bg="#2A2A2A", height=1).pack(fill="x")
 
@@ -214,16 +166,25 @@ class StrategyPopupMixin:
                            state="disabled")
         bt_btn.pack(side="left", padx=(8, 0), pady=(4, 0))
 
+        tk.Button(footer_row1,
+                  text="  ✅  전략 확정 및 적용  ",
+                  bg="#0A2A12", fg=POSITIVE,
+                  activebackground="#0A3A18", activeforeground=POSITIVE,
+                  font=("Segoe UI", 8, "bold"), relief="flat", padx=12, pady=4,
+                  cursor="hand2",
+                  command=lambda: self._confirm_strategy(_selected_sort_ref[0])
+                  ).pack(side="right", padx=(0, 12), pady=(4, 0))
+
         restart_btn = tk.Button(footer_row1, text="  🔄  재실행  ",
                                 bg=DARK_PANEL, fg=DIM_TEXT,
                                 activebackground="#2A2A2A",
                                 activeforeground=DARK_TEXT,
                                 font=("Segoe UI", 8), relief="flat",
                                 padx=10, pady=4, cursor="hand2")
-        restart_btn.pack(side="right", padx=(0, 12), pady=(4, 0))
+        restart_btn.pack(side="right", padx=(0, 8), pady=(4, 0))
 
-        # ── ② 헤더 바 ────────────────────────────────────────────
-        hdr = tk.Frame(win, bg=DARK_HEADER, pady=8)
+        # ── ② 헤더 바 (심볼 · 데이터 로딩 · 분석 기간 · 상태) ──────
+        hdr = tk.Frame(win, bg=DARK_HEADER, pady=3)
         hdr.pack(fill="x")
 
         # 좌: 심볼
@@ -253,21 +214,19 @@ class StrategyPopupMixin:
                              cursor="hand2")
         load_btn.pack(side="left", padx=(24, 10))
 
-        prog_cv = tk.Canvas(center_f, bg="#1A1A1A", height=14, width=200,
+        prog_cv = tk.Canvas(center_f, bg="#1A1A1A", height=14, width=160,
                             highlightthickness=1,
                             highlightbackground="#333333")
         prog_cv.pack(side="left")
 
-        # ── ③ 기간 바 ────────────────────────────────────────────
-        period_bar = tk.Frame(win, bg=DARK_PANEL, pady=5)
-        period_bar.pack(fill="x")
-        period_lbl = tk.Label(period_bar, text="  분석 기간  —",
-                              bg=DARK_PANEL, fg=DIM_TEXT,
+        # ── ③ 분석 기간 (헤더 줄 안) ─────────────────────────────
+        period_lbl = tk.Label(center_f, text="  분석 기간  —",
+                              bg=DARK_HEADER, fg=DIM_TEXT,
                               font=("Segoe UI", 8, "bold"))
         period_lbl.pack(side="left", padx=(14, 0))
-        period_sub = tk.Label(period_bar,
+        period_sub = tk.Label(center_f,
                               text="  (데이터 로딩 후 자동 감지)",
-                              bg=DARK_PANEL, fg=DIM_TEXT,
+                              bg=DARK_HEADER, fg=DIM_TEXT,
                               font=("Segoe UI", 7))
         period_sub.pack(side="left", padx=(4, 0))
 
@@ -292,7 +251,7 @@ class StrategyPopupMixin:
 
         tab1_btn = tk.Button(tab_bar_f,
                              text="  📋  M4 진입 전략 설정  (Stoch RSI 수동)  ",
-                             relief="flat", padx=10, pady=6,
+                             relief="flat", padx=10, pady=3,
                              cursor="arrow", state="disabled",
                              **_TAB_DIS)
         tab1_btn.pack(side="left")
@@ -300,7 +259,7 @@ class StrategyPopupMixin:
             side="left", fill="y", pady=4)
         tab_ban_btn = tk.Button(tab_bar_f,
                              text="  ⛔  절대 거래 금지 체크 항목  ",
-                             relief="flat", padx=10, pady=6,
+                             relief="flat", padx=10, pady=3,
                              cursor="arrow", state="disabled",
                              **_TAB_DIS)
         tab_ban_btn.pack(side="left")
@@ -308,10 +267,17 @@ class StrategyPopupMixin:
             side="left", fill="y", pady=4)
         tab2_btn = tk.Button(tab_bar_f,
                              text="  📊  M4 백테스팅  ",
-                             relief="flat", padx=10, pady=6,
+                             relief="flat", padx=10, pady=3,
                              cursor="arrow", state="disabled",
                              **_TAB_DIS)
         tab2_btn.pack(side="left")
+        tk.Frame(tab_bar_f, bg="#333333", width=1).pack(
+            side="left", fill="y", pady=4)
+        tab_sum_btn = tk.Button(tab_bar_f,
+                             text="  📈  결과 요약  ",
+                             relief="flat", padx=10, pady=3,
+                             cursor="hand2", **_TAB_UNSEL)
+        tab_sum_btn.pack(side="left")
 
         # ── ⑤ 탭 콘텐츠 영역 ─────────────────────────────────────
         tab_content = tk.Frame(win, bg=DARK_BG)
@@ -320,7 +286,36 @@ class StrategyPopupMixin:
         tab1_frame   = tk.Frame(tab_content, bg=DARK_BG)
         tab_ban_frame = tk.Frame(tab_content, bg=DARK_BG)
         tab2_frame   = tk.Frame(tab_content, bg=DARK_BG)
+        tab_sum_frame = tk.Frame(tab_content, bg=DARK_PANEL)
         tab1_frame.pack(fill="both", expand=True)
+
+        # [📈 결과 요약] 탭 — 백테스팅 결과 요약 (항상 표시 — 백테스팅 전: "—", 후: 실제값)
+        _stat_label_items = [
+            ("M4 진입 적중도",         "hit"),
+            ("단일 거래 최대 수익률", "max"),
+            ("기간 총 수익률",        "total"),
+            ("예상 USDT 총손익",      "total_usdt"),
+        ]
+        _stat_rows: list[dict] = []
+        tk.Frame(tab_sum_frame, bg=DARK_PANEL, height=10).pack(fill="x")
+        for lbl_text, key in _stat_label_items:
+            sr = tk.Frame(tab_sum_frame, bg=DARK_PANEL)
+            sr.pack(fill="x", padx=16, pady=3)
+            tk.Label(sr, text=f"  ●  {lbl_text}",
+                     bg=DARK_PANEL, fg=DIM_TEXT,
+                     font=("Segoe UI", 8, "bold"),
+                     width=22, anchor="w").pack(side="left")
+            long_lbl = tk.Label(sr, text="롱 :   —",
+                                bg=DARK_PANEL, fg=DIM_TEXT,
+                                font=("Consolas", 9, "bold"),
+                                width=16, anchor="center")
+            long_lbl.pack(side="left", padx=(12, 4))
+            short_lbl = tk.Label(sr, text="숏 :   —",
+                                 bg=DARK_PANEL, fg=DIM_TEXT,
+                                 font=("Consolas", 9, "bold"),
+                                 width=16, anchor="center")
+            short_lbl.pack(side="left", padx=(4, 0))
+            _stat_rows.append({"long": long_lbl, "short": short_lbl, "key": key})
 
         hint_lbl_ref:  list = [None]
         ban_hint_ref:  list = [None]
@@ -358,8 +353,8 @@ class StrategyPopupMixin:
         _make_ban_hint()
         _make_tab2_hint()
 
-        _TAB_FRAMES = {1: tab1_frame, 2: tab2_frame, 3: tab_ban_frame}
-        _TAB_BTNS   = {1: tab1_btn,   2: tab2_btn,   3: tab_ban_btn}
+        _TAB_FRAMES = {1: tab1_frame, 2: tab2_frame, 3: tab_ban_frame, 4: tab_sum_frame}
+        _TAB_BTNS   = {1: tab1_btn,   2: tab2_btn,   3: tab_ban_btn,   4: tab_sum_btn}
 
         def _show_tab(n: int) -> None:
             for i, f in _TAB_FRAMES.items():
@@ -481,7 +476,7 @@ class StrategyPopupMixin:
                             "Volatility", "4TF Optimization", "Newly Listed"]
 
             # ── 거시적 추세 연동 토글 ────────────────────────────────
-            macro_bar = tk.Frame(tab1_frame, bg=DARK_HEADER, pady=5)
+            macro_bar = tk.Frame(tab1_frame, bg=DARK_HEADER, pady=1)
             macro_bar.pack(fill="x")
             tk.Checkbutton(
                 macro_bar,
@@ -492,15 +487,13 @@ class StrategyPopupMixin:
                 activebackground=DARK_HEADER, activeforeground=DARK_TEXT,
                 selectcolor=DARK_PANEL,
                 font=("Segoe UI", 8), relief="flat", cursor="hand2",
-            ).pack(anchor="w", padx=10)
+            ).pack(side="left", padx=10)
 
-            # ── 안내 배너 (선택된 Sort by 항목 표시) ───────────────────
-            info_bar = tk.Frame(tab1_frame, bg="#1A1008", pady=4)
-            info_bar.pack(fill="x")
-            info_lbl = tk.Label(info_bar, text="",
-                                 bg="#1A1008", fg=YELLOW,
+            # ── 안내 (선택된 전략 모드 표시 — 거시 연동 토글과 같은 줄) ──
+            info_lbl = tk.Label(macro_bar, text="",
+                                 bg=DARK_HEADER, fg=YELLOW,
                                  font=("Segoe UI", 7, "bold"))
-            info_lbl.pack(anchor="center")
+            info_lbl.pack(side="right", padx=(0, 10))
 
             # ── 3컬럼 컨테이너 (Sort by 사이드바 | 롱 | 숏) ─────────────
             body_3col = tk.Frame(tab1_frame, bg=DARK_BG)
@@ -619,7 +612,7 @@ class StrategyPopupMixin:
                 cfg = _get_mode_cfg(mode)
 
                 # ── 롱 포지션 컬럼 ──────────────────────────────────
-                col_hdr_l = tk.Frame(long_col, bg=LONG_HDR_BG, pady=6)
+                col_hdr_l = tk.Frame(long_col, bg=LONG_HDR_BG, pady=2)
                 col_hdr_l.pack(fill="x")
                 tk.Label(col_hdr_l, text="  📈  롱 포지션 진입 / 익절 조건",
                          bg=LONG_HDR_BG, fg=POSITIVE,
@@ -638,7 +631,7 @@ class StrategyPopupMixin:
                     _k_pair(long_col, "long")
 
                 # ── 숏 포지션 컬럼 ──────────────────────────────────
-                col_hdr_r = tk.Frame(short_col, bg=SHORT_HDR_BG, pady=6)
+                col_hdr_r = tk.Frame(short_col, bg=SHORT_HDR_BG, pady=2)
                 col_hdr_r.pack(fill="x")
                 tk.Label(col_hdr_r, text="  📉  숏 포지션 진입 / 익절 조건",
                          bg=SHORT_HDR_BG, fg=NEGATIVE,
@@ -664,11 +657,8 @@ class StrategyPopupMixin:
             _selected_sort_ref[0] = initial_mode
             _select_sort_item(initial_mode)
 
-            # ── 하단 공지 바 ─────────────────────────────────────────
-            notice = tk.Frame(tab1_frame, bg="#1A1008", pady=6)
-            notice.pack(fill="x", side="bottom")
-            # ── 스크롤바 범례 (공지 바 위) ──────────────────────────
-            legend = tk.Frame(tab1_frame, bg=DARK_PANEL, pady=3)
+            # ── 스크롤바 범례 + 공지 (한 줄) ────────────────────────
+            legend = tk.Frame(tab1_frame, bg=DARK_PANEL, pady=1)
             legend.pack(fill="x", side="bottom")
             leg_row = tk.Frame(legend, bg=DARK_PANEL)
             leg_row.pack(anchor="center")
@@ -677,11 +667,11 @@ class StrategyPopupMixin:
                 tk.Label(leg_row, text="  ", bg=_sw).pack(side="left", padx=(10, 3))
                 tk.Label(leg_row, text=_txt, bg=DARK_PANEL, fg=DIM_TEXT,
                          font=("Segoe UI", 7)).pack(side="left")
-            tk.Label(notice,
-                     text="⚡  동시 거래 절대 금지  —  "
+            tk.Label(leg_row,
+                     text="      ⚡  동시 거래 절대 금지  —  "
                           "M4 조건 미충족 시 양쪽 엔진 모두 대기",
-                     bg="#1A1008", fg=YELLOW,
-                     font=("Segoe UI", 8, "bold")).pack(anchor="center")
+                     bg=DARK_PANEL, fg=YELLOW,
+                     font=("Segoe UI", 7, "bold")).pack(side="left")
 
         # ── 절대 거래 금지 체크 항목 탭 ────────────────────────────
         def _populate_tab_ban() -> None:
@@ -1428,6 +1418,7 @@ class StrategyPopupMixin:
         tab1_btn.configure(command=lambda: _show_tab(1))
         tab_ban_btn.configure(command=lambda: _show_tab(3))
         tab2_btn.configure(command=lambda: _show_tab(2))
+        tab_sum_btn.configure(command=lambda: _show_tab(4))
 
     # ══════════════════════════════════════════════════════════════
     def _open_funds_lev_window(self) -> None:
@@ -1459,6 +1450,10 @@ class StrategyPopupMixin:
         tk.Frame(win, bg="#2A2A2A", height=1).pack(fill="x", pady=(8, 0))
 
         def _apply() -> None:
+            if self._engine_live():
+                import tkinter.messagebox as _mb
+                _mb.showwarning("거래 가동 중", self._LIVE_LOCK_MSG, parent=win)
+                return
             funds = self._funds_var.get()
             lev   = self._lev_var.get()
             # 전략 확정 후에만 엔진 라이브 업데이트
@@ -1563,6 +1558,10 @@ class StrategyPopupMixin:
         tk.Frame(win, bg="#2A2A2A", height=1).pack(fill="x", pady=(8, 0))
 
         def _apply() -> None:
+            if self._engine_live():
+                import tkinter.messagebox as _mb
+                _mb.showwarning("거래 가동 중", self._LIVE_LOCK_MSG, parent=win)
+                return
             _, _, sl, trail = self._current_params()
             # 전략 확정 후에만 엔진 라이브 업데이트
             if self._strategy_ready and self._applied_params is not None:
@@ -1599,10 +1598,8 @@ class StrategyPopupMixin:
         아래 문구 라벨을 반환 (on_change가 갱신)."""
         box = tk.Frame(parent, bg=DARK_BG)
         box.pack(side="left", expand=True, fill="y", padx=4, pady=(4, 0))
-        tk.Label(box, text=title, bg=DARK_BG, fg=DARK_TEXT,
+        tk.Label(box, text=f"{title}  ·  5m Stoch RSI K", bg=DARK_BG, fg=DARK_TEXT,
                  font=("Segoe UI", 8, "bold")).pack()
-        tk.Label(box, text="5m Stoch RSI K", bg=DARK_BG, fg=DIM_TEXT,
-                 font=("Segoe UI", 7)).pack()
         H, W, T, B, X0, X1 = _K_SLIDER_H, 96, 6, 6, 34, 50
 
         def _fy(v: float) -> float:

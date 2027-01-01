@@ -123,9 +123,9 @@ class TradingEngine:
         self._last_time_sync:      float = 0.0
         # Binance 실제 포지션 동기화 타임스탬프 — 외부 강제 청산 감지
         self._last_pos_sync_ts:    float = 0.0
-        # K80-5M / K20-5M 익절용 직전 폴링 K값 추적
-        self._k5m_prev_long:  float = 50.0
-        self._k5m_prev_short: float = 50.0
+        # K80-5M / K20-5M 익절용 직전 폴링 K값 추적 — 포지션 유무와 무관하게 매초 갱신, None = 아직 실제 K 없음 (X1)
+        self._k5m_prev_long:  float | None = None
+        self._k5m_prev_short: float | None = None
         # _prev_k5m: 봉 경계 기준 직전봉 5m K값 — ind_data 주입 전용 (현재 M4Entry 미소비)
         self._k5m_entry_prev:   float | None = None
         self._k5m_entry_last:   float | None = None
@@ -156,8 +156,8 @@ class TradingEngine:
         self._profit_trigger_price_short = 0.0
         self._clear_p3_state("long")
         self._clear_p3_state("short")
-        self._k5m_prev_long  = 50.0
-        self._k5m_prev_short = 50.0
+        self._k5m_prev_long  = None   # X1: 첫 실제 K 전에는 돌파 판정 안 함
+        self._k5m_prev_short = None
         # 심볼 교체 시 M4 진입용 _prev_k5m 상태 초기화
         self._k5m_entry_prev   = None
         self._k5m_entry_last   = None
@@ -276,6 +276,9 @@ class TradingEngine:
         self._warn_loss_limits(balance)             # 일일 한도 초과 상태로 재시작 시 경고 (시작은 허용)
         self._warn_blacklist()                      # 블랙리스트 미로드·파일 오류 시 경고 (시작은 허용)
         self._stop_event.clear()
+        # X1: 일시정지 뒤 재실행 — 멈춰 있던 동안의 지난 K로 첫 판정하지 않게 '값 없음'에서 다시 시작
+        self._k5m_prev_long  = None
+        self._k5m_prev_short = None
         lev = self._params.leverage
         # 포지션 선조회 — 포지션 존재 시 레버리지 변경 건너뜀 (Binance 거부 방지)
         _pre_pos_data = self._client.get_position(sym) if sym else None
@@ -635,7 +638,7 @@ class TradingEngine:
                             if _ind_kd and not RiskManager.should_stop_loss(updated, mark):
                                 _tf5 = _ind_kd.get("tf5", {})
                                 _k5m = float(_tf5.get("k", 50.0))
-                                if (old_phase_l != 1 or updated.phase != 2) and self._k5m_prev_long >= self._params.k_long_exit and _k5m < self._params.k_long_exit:
+                                if (old_phase_l != 1 or updated.phase != 2) and self._k5m_prev_long is not None and self._k5m_prev_long >= self._params.k_long_exit and _k5m < self._params.k_long_exit:
                                     if updated.phase != 1 or mark >= updated.entry_price:
                                         self._close_long("KD-EXIT", mark)
                             if RiskManager.should_stop_loss(updated, mark):
@@ -694,7 +697,7 @@ class TradingEngine:
                             if _ind_kd and not RiskManager.should_stop_loss(updated, mark):
                                 _tf5 = _ind_kd.get("tf5", {})
                                 _k5m = float(_tf5.get("k", 50.0))
-                                if (old_phase_s != 1 or updated.phase != 2) and self._k5m_prev_short <= self._params.k_short_exit and _k5m > self._params.k_short_exit:
+                                if (old_phase_s != 1 or updated.phase != 2) and self._k5m_prev_short is not None and self._k5m_prev_short <= self._params.k_short_exit and _k5m > self._params.k_short_exit:
                                     if updated.phase != 1 or mark <= updated.entry_price:
                                         self._close_short("KD-EXIT", mark)
                             if RiskManager.should_stop_loss(updated, mark):
@@ -705,7 +708,16 @@ class TradingEngine:
                             _k5m_tick = float(_tf5_tick.get("k", 50.0))
                             self._k5m_prev_long  = _k5m_tick
                             self._k5m_prev_short = _k5m_tick
-                # 포지션 없으면 API 호출 없이 1초 sleep 만 실행
+                elif self._data_provider:
+                    # X1: 포지션이 없을 때도 직전 K를 계속 따라감 (백테스트 '직전 봉 K'와 같음) — DataManager 캐시 조회만, API 호출 없음
+                    try:
+                        _ind_idle = self._data_provider(self._state.symbol)
+                    except Exception:
+                        _ind_idle = {}
+                    if _ind_idle:
+                        _k5m_idle = float(_ind_idle.get("tf5", {}).get("k", 50.0))
+                        self._k5m_prev_long  = _k5m_idle
+                        self._k5m_prev_short = _k5m_idle
 
             except Exception as e:
                 with self._lock:

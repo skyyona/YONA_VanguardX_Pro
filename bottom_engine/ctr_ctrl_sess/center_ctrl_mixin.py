@@ -439,7 +439,9 @@ class CenterCtrlMixin:
             return
         try:
             self._update_center()
-            self._update_price_charts()
+            self._track_closed_positions()   # 청산 감지 → 거래 내역 기록 (거래 팝업과 무관)
+            self._update_trade_chart()       # 거래 팝업 실시간 차트 (열려 있을 때만)
+            self._trade_popup_refresh()      # 거래 팝업 상태 줄·버튼·엔진 메시지
             has_open = (self._engine is not None
                         and self._engine.has_open_positions())
             if self._trading_active or has_open:
@@ -601,7 +603,6 @@ class CenterCtrlMixin:
             a["use_real"] = False
         self.after(50, self._freeze_tf_charts)
         self._update_engine_panels()
-        self._update_price_charts()
         self._update_param_info_lbl()
 
     def _freeze_tf_charts(self) -> None:
