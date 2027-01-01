@@ -674,7 +674,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         self._stop_chart_timer()
         self._stop_analysis_timer()
         self._cancel_pending_refresh()   # Pending 1분 타이머 (권장안 A — START 후에만 동작)
-        # Assign·Blacklist 버튼 제거 — _end_analysis와 같음 (B7: 기존 STOP 후 남은 버튼 클릭 → 옛 종목 배정·헤더 '999위')
+        # Assign 버튼 제거 — _end_analysis와 같음 (B7: 기존 STOP 후 남은 버튼 클릭 → 옛 종목 배정·헤더 '999위')
         action_bar = getattr(self, '_action_bar', None)
         if action_bar is not None:
             for w in action_bar.winfo_children():
@@ -692,19 +692,9 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
         # 2열/3열 초기화
         self._clear_analysis_panels()
 
-    def on_clear_analysis(self) -> None:
-        """분석 종료 + 1열 재생성 — 분석 중인 종목을 블랙리스트에 등록할 때 (panel_col1_blacklist).
-        [Clear Coin Analysis] 버튼은 2027-01-01 사용자 결정으로 삭제 — 다른 종목은 1열에서 바로 클릭."""
-        if self._app_state != "ANALYSIS":
-            return
-        self._end_analysis()
-        # 1열 재생성 전 Time Fix 자동 해제 — 블랙리스트 등록 종목을 목록에서 뺌
-        self._release_time_fix_for_rebuild()
-        self._rebuild_ranking_rows()
-
     def _end_analysis(self) -> None:
         """ANALYSIS → RANKING: 헤더·2열·3열을 비우고 선택 종목 추가 갱신·WS 구독 중단. 1열은 그대로 둠
-        (블랙리스트 등록 on_clear_analysis · 분석 중 Pending Listing 행 클릭)."""
+        (분석 중 Pending Listing 행 클릭)."""
         self._app_state = "RANKING"
         # 클릭 직후 예약된 그리기 취소 — 분석 종료 뒤 옛 종목 헤더·Assign 버튼이 그려지지 않게
         prev_after = getattr(self, "_immediate_after_id", None)
@@ -733,7 +723,7 @@ class MiddlePanel(_Col1Mixin, _Col1BlacklistMixin, _Col2Mixin, _Col3Mixin, tk.Fr
 
     def _clear_analysis_panels(self) -> None:
         """2열 + 3열 모든 패널을 빈 화면으로 완전 초기화.
-        헤더는 호출자(on_clear_analysis/on_app_stop)에서 별도 설정.
+        헤더는 호출자(_end_analysis/on_app_stop)에서 별도 설정.
         """
         # ── 2열: Coin Chart / MTF / Macro 3개 모두 초기화 ───────
         # 차트 캔버스 참조 초기화 — 아래에서 프레임 내용이 지워지므로 다음 그리기 때 새로 생성

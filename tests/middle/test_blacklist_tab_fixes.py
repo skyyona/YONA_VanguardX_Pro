@@ -5,7 +5,7 @@ tests/middle/test_blacklist_tab_fixes.py
       — 판정: 데이터 행은 순번 칸이 str(idx+1), 안내 행은 빈 문자열 (Settling·Blacklist 공용 체크 핸들러)
  UI-2 Add·Release는 ☑ 체크된 심볼만 처리 — 체크가 없으면 포커스 행이 있어도 아무것도 하지 않음
  ②   엔진 배정 종목은 블랙리스트에 등록하지 않음 (2026-11-22 — 엔진이 블랙리스트 종목을 갖는 경로 차단)
- 1번 3열 분석 중 종목 직접 등록 — 확인 창 → MANUAL 등록 → 분석 자동 종료('가') (2026-11-22)
+ 1번 3열 분석 중 종목 직접 등록 버튼 — 2027-01-01 사용자 결정으로 삭제 (3열 액션 바에 Assign만)
  2·3번 5분 캐시 exchangeInfo로 Settling 자동 감지(새 조회 없음)·거래 재개 자동 해제(MANUAL 제외) (2026-11-22)
  ⑤   1열 목록이 바뀔 때만 Time Fix 해제·재생성 · ① 0.00% 표시 · ② Settling 조회 실패 로그 (2026-11-22)
  N-1 5분 자동 감지가 탭보다 먼저 돌아도 탭 첫 표시에 목록이 그려짐 · N-2 체크 없이 Add·Release 시 안내 (2026-11-22)
@@ -19,7 +19,6 @@ import types
 
 import pytest
 
-import middle.widget.panel_col1_blacklist as _blmod
 import middle.widget.shared_context as _ctx
 from middle.data.blacklist import BlacklistManager
 from middle.data.settling import SettlingEntry
@@ -167,66 +166,18 @@ def test_only_assigned_symbol_checked_adds_nothing(root, bl):
     assert bl.get_all() == [] and len(msgs) == 1 and p.calls == []
 
 
-# ── 1번: 3열 분석 중 종목 직접 등록 ────────────────────────────
-def _direct_panel(root, monkeypatch, answer, state="ANALYSIS", assigned=None):
-    p = _panel(root, [])
-    p._app_state, p._assigned_sym = state, assigned
-    p.msgs, p.asked = [], []
-    p._set_header_message = p.msgs.append
-    p.on_clear_analysis = lambda: p.calls.append("clear")
-
-    def _ask(title, text, parent=None):
-        p.asked.append(title)
-        return answer
-    monkeypatch.setattr(_blmod.messagebox, "askyesno", _ask)
-    return p
-
-
-def test_direct_register_yes_in_analysis_clears(root, bl, monkeypatch):
-    p = _direct_panel(root, monkeypatch, True)
-    p._blacklist_selected_symbol("XYZUSDT")
-    (e,) = bl.get_all()
-    assert (e.symbol, e.status, e.reason) == ("XYZUSDT", "MANUAL", "사용자 직접 등록")
-    assert p.asked == ["블랙리스트 등록"] and p.calls == ["clear"]                     # '가': 분석 자동 종료
-    assert [p._b_tree.item(r, "values")[2] for r in p._b_tree.get_children()] == ["XYZUSDT"]
-
-
-def test_direct_register_no_does_nothing(root, bl, monkeypatch):
-    p = _direct_panel(root, monkeypatch, False)
-    p._blacklist_selected_symbol("XYZUSDT")
-    assert bl.get_all() == [] and p.calls == [] and p.asked == ["블랙리스트 등록"]
-
-
-def test_direct_register_assigned_or_already_listed_no_dialog(root, bl, monkeypatch):
-    p = _direct_panel(root, monkeypatch, True, assigned="XYZUSDT")
-    p._blacklist_selected_symbol("XYZUSDT")                                         # ② 배정 종목
-    assert bl.get_all() == [] and p.asked == [] and "엔진 배정 종목" in p.msgs[0]
-    bl.add("ABCUSDT", status="SETTLING")
-    p._blacklist_selected_symbol("ABCUSDT")                                         # 이미 등록 — 상태 덮어쓰지 않음
-    assert bl.get_all()[0].status == "SETTLING" and p.asked == [] and "이미" in p.msgs[1]
-
-
-def test_direct_register_in_ranking_rebuilds(root, bl, monkeypatch):
-    p = _direct_panel(root, monkeypatch, True, state="RANKING")
-    p._row_frames = [(None, "XYZUSDT")]      # 1열에 표시된 종목
-    p._blacklist_selected_symbol("XYZUSDT")
-    assert bl.is_blacklisted("XYZUSDT") and p.calls == ["timefix", "rebuild"]
-
-
-def test_col3_header_has_blacklist_button(root, bl, monkeypatch):
-    """3열 액션 바에 Assign 옆 '⛔ Blacklist' 버튼 — 같은 표식(_is_assign_btn)으로 함께 생성·제거, 누르면 등록 처리 호출."""
+# ── 1번: 3열 직접 등록 버튼 삭제 (2027-01-01) ─────────────────
+def test_col3_header_has_only_assign_button(root, bl):
+    """3열 액션 바에는 Assign 버튼만 — '⛔ Blacklist' 버튼 없음 (등록은 1열 Blacklist 탭 Settling Update에서)."""
     p = MiddlePanel.__new__(MiddlePanel)
     p._hdr_f, p._action_bar = tk.Frame(root), tk.Frame(root)
     p._sel_var = tk.StringVar(root, value="XYZUSDT")
     p._assigned_sym = None
-    called = []
-    p._blacklist_selected_symbol = called.append
     p._refresh_header()
-    btns = {w.cget("text"): w for w in p._action_bar.winfo_children()}
-    assert set(btns) == {"  Assign Symbol  ", "⛔  Blacklist"}
-    assert all(getattr(w, "_is_assign_btn", False) for w in btns.values())
-    btns["⛔  Blacklist"].invoke()
-    assert called == ["XYZUSDT"]
+    btns = [w for w in p._action_bar.winfo_children()]
+    assert [w.cget("text") for w in btns] == ["  Assign Symbol  "]
+    assert all(getattr(w, "_is_assign_btn", False) for w in btns)
+    assert not hasattr(MiddlePanel, "_blacklist_selected_symbol") and not hasattr(MiddlePanel, "on_clear_analysis")
 
 
 # ── 2·3번: Settling 자동 감지 · 거래 재개 자동 해제 ──────────────

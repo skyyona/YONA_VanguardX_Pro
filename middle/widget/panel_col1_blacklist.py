@@ -8,7 +8,6 @@ import logging
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
-from tkinter import messagebox
 from middle.widget.constants import *
 
 import middle.widget.shared_context as _ctx
@@ -491,32 +490,3 @@ class _Col1BlacklistMixin:
         self._refresh_settling_ui()    # Settling에 해제된 심볼 복귀 표시
         self._refresh_blacklist_ui()   # Blacklist에서 제거된 심볼 삭제
         self._refresh_ranking_if_affected(targets, added=False)   # 거래 중 심볼이면 Ranking에 즉시 복귀
-
-    def _blacklist_selected_symbol(self, symbol: str) -> None:
-        """3열 분석 중인 종목을 블랙리스트에 직접 등록 (2026-11-22 사용자 결정 1번 — 기존 등록 경로는 Settling 감지 종목뿐).
-        확인 창 → MANUAL 등록(거래 재개 자동 해제 대상 아님) → Blacklist 탭 갱신 → 분석 자동 종료('가')·1열에서 즉시 제외.
-        엔진 배정 종목은 등록하지 않는다 (②)."""
-        if _ctx._bl_mgr is None:
-            self._set_header_message(f"⛔ {symbol} — 블랙리스트 미로드 상태라 등록할 수 없습니다")
-            return
-        if self._assigned_sym == symbol:
-            self._set_header_message(
-                f"⛔ {symbol} — 엔진 배정 종목은 블랙리스트에 등록할 수 없습니다 (배정 해제 후 등록)")
-            return
-        if _ctx._bl_mgr.is_blacklisted(symbol):   # 기존 항목의 상태·등록 시각을 MANUAL로 덮어쓰지 않음
-            self._set_header_message(f"⛔ {symbol} — 이미 블랙리스트에 등록된 심볼입니다")
-            return
-        if not messagebox.askyesno(
-                "블랙리스트 등록",
-                f"{symbol} 을(를) 블랙리스트에 등록할까요?\n\n"
-                f"1열 랭킹에서 제외되고 엔진 신규 진입이 차단됩니다.\n"
-                f"(해제: 1열 Blacklist 탭에서 ☑ 체크 후 Release)",
-                parent=self):
-            return
-        _ctx._bl_mgr.add(symbol, status="MANUAL", reason="사용자 직접 등록")
-        self._refresh_settling_ui()    # Settling 목록에 있던 심볼이면 제거
-        self._refresh_blacklist_ui()   # Blacklist 목록·개수 갱신
-        if self._app_state == "ANALYSIS":
-            self.on_clear_analysis()   # '가': 분석 자동 종료 — Time Fix 해제·1열 재생성 포함 (3열에 블랙리스트 종목이 남지 않음)
-        else:
-            self._refresh_ranking_if_affected([symbol], added=True)

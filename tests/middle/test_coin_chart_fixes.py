@@ -256,7 +256,7 @@ def test_a8_tf_buttons_reused_font8_and_reset(panel):
     assert p._tf_bar.winfo_children() == btns                           # 같은 버튼 (기존: 갱신마다 새로 만듦)
     assert btns[0].cget("text") == " 1분봉— "
     p._app_state = "ANALYSIS"
-    p.on_clear_analysis()
+    p._end_analysis()
     assert p._tf_bar.winfo_children() == btns and btns[0].cget("text") == " 1분봉 "   # 옛 화살표 지움 · 버튼 유지
     p._tf_var.set("1시간봉")
     btns[4].invoke()                                                    # 버튼 동작 그대로
@@ -272,7 +272,7 @@ def test_a7_guides_after_start_and_clear_not_after_stop(panel):
     assert not _guides(p._chart_f) and not _guides(p._verdict_f)        # 기존: STOP 뒤에도 '1열 클릭' 안내
     p.on_app_start()
     p._app_state = "ANALYSIS"
-    p.on_clear_analysis()
+    p._end_analysis()
     assert len(_guides(p._chart_f)) == 1 and len(_guides(p._verdict_f)) == 1
     p.on_app_start()                                                    # RANKING에서 다시 호출 — 무시, 중복 안내 없음
     assert len(_guides(p._chart_f)) == 1

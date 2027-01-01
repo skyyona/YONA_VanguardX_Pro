@@ -3,7 +3,7 @@ tests/middle/test_select_without_clear.py
 1열 종목 클릭 즉시 전환 (2027-01-01 사용자 결정 — [Clear Coin Analysis] 버튼 삭제, 1열 코드 포함 승인)
   - 분석 중에도 1열 클릭 = 바로 그 종목 분석 · 같은 종목 재클릭 무시 · 연속 클릭은 마지막 종목만 그림 · START 전 클릭 무효
   - 분석 중에도 1열 갱신 (5초 시세·봉 마감 재생성·24h Ticker 5초 재배치) — 선택 강조 유지
-  - 분석 중 Pending Listing 행 클릭 → 분석 종료 후 강조만 · 블랙리스트 등록(on_clear_analysis) → 분석 종료 + 1열 재생성
+  - 분석 중 Pending Listing 행 클릭 → 분석 종료 후 강조만
 네트워크 요청 없음 (DataManager 미시작·조회 함수 대역). 블랙리스트 파일은 tmp_path만 사용.
 """
 import time
@@ -205,18 +205,3 @@ def test_pending_click_in_analysis_ends_analysis(panel):
     hdr = [w.cget("text") for w in p._hdr_f.winfo_children() if isinstance(w, tk.Label)]
     assert hdr == ["← 1열에서 코인 심볼을 클릭하세요"]
     assert not [w for w in p._action_bar.winfo_children() if hasattr(w, "_is_assign_btn")]
-
-
-def test_blacklist_end_analysis_rebuilds_col1(panel):
-    p = panel
-    _click(p, "S5USDT")
-    _pump(p)
-    old_frames = [f for f, _ in p._row_frames]
-    p._time_fixed = True
-    p.on_clear_analysis()                                       # 분석 중 종목 블랙리스트 등록 경로
-    assert p._app_state == "RANKING" and p.dm.calls[-1] == ("clear",)
-    assert p._time_fixed is False and [f for f, _ in p._row_frames] != old_frames
-    assert _selected_rows(p) == []
-    _click(p, "S6USDT")                                         # 다시 클릭하면 분석 시작
-    _pump(p)
-    assert (p._app_state, p._sel_var.get()) == ("ANALYSIS", "S6USDT")
