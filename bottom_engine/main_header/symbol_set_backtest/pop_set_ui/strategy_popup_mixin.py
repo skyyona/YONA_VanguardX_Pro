@@ -11,7 +11,7 @@ from core.config import (
 from bottom_engine.strategy_settings.realtrade_strategy_sort_by import get_mode_config as _get_mode_cfg
 from bottom_engine.strategy_settings.strategy_loader import StrategyLoader
 from bottom_engine.models import PositionState, ProhibitionFlags
-from bottom_engine.backtest.historical_data_loader import HistoricalDataLoader
+from bottom_engine.backtest.historical_data_loader import HistoricalDataLoader, PERIOD_CANDLES
 from bottom_engine.backtest.backtest_runner import BacktestRunner
 
 TF_KEYS = ["1m", "3m", "5m", "15m"]
@@ -24,10 +24,35 @@ _K_HANDLE     = "#DADADA"
 _K_SLIDER_H   = 110
 _BASE_TRAIL = 1.5
 _HAS_BACKTEST = True
+_FULL_90D_BARS = PERIOD_CANDLES["90일"]["limit"]   # [데이터 로딩] 요청 봉 수 (4h × 540 = 90일)
 
 
-def _backtest_result_to_dict(result: "BacktestResult") -> dict:  # type: ignore[name-defined]
-    """BacktestResult → _populate_tab2() 가 기대하는 dict 구조로 변환."""
+def _avail_days(bars: list) -> int:
+    """[데이터 로딩] 봉 목록 → 가용 일수. 봉 없으면 0.
+    요청한 90일치 봉을 모두 받으면 90 (기존: 첫 봉 시작~마지막 봉 끝 = 90일 − 1ms → 소수 버림 89 → 90일 종목도 '90일 미만'·백테스트 30일).
+    그보다 적게 오면 상장 초기 종목 — 첫 봉 시작~마지막 봉 끝 길이(소수 버림, 최소 1, 진행 중인 봉이 덜 찼으므로 실제 데이터보다 크지 않음)."""
+    if not bars:
+        return 0
+    if len(bars) >= _FULL_90D_BARS:
+        return 90
+    return max(1, int((bars[-1].close_time - bars[0].open_time) / 86_400_000))
+
+
+def _period_key(avail: int) -> str:
+    """가용 일수 → 백테스트 기간 키."""
+    if avail >= 90: return "90일"
+    if avail >= 30: return "30일"
+    if avail >= 14: return "14일"
+    return "7일"
+
+
+def _bt_days(avail: int) -> int:
+    """실제 백테스트 일수 — 기간 키 일수와 가용 일수 중 작은 값 (상장 7일 미만 종목은 가용 일수만큼만 봉이 있음)."""
+    return min(avail, BacktestRunner._days(_period_key(avail)))
+
+
+def _backtest_result_to_dict(result: "BacktestResult", days: int) -> dict:  # type: ignore[name-defined]
+    """BacktestResult → _populate_tab2() 가 기대하는 dict 구조로 변환. days: 실제 백테스트 일수 (_bt_days)."""
     long_trades  = [t for t in result.trades if t.side == "long"]
     short_trades = [t for t in result.trades if t.side == "short"]
 
@@ -74,7 +99,7 @@ def _backtest_result_to_dict(result: "BacktestResult") -> dict:  # type: ignore[
             "daily_freq":      f"{freq:.2f}회",
         }
 
-    pd_ = result.period_days
+    pd_ = days   # 실제 백테스트 일수 — 기존 result.period_days는 기간 키 일수(상장 7일 미만 종목도 7)
     return {
         "long_align":  len(long_trades),
         "short_align": len(short_trades),
@@ -383,13 +408,11 @@ class StrategyPopupMixin:
             if step < total:
                 prog_cv.after(55, lambda: _animate(step + 1, total))
             else:
-                status_lbl.configure(
-                    text="  데이터 로딩 완료  ", fg=POSITIVE)
                 prog_cv.after(500, _start_analysis)
 
         def _start_analysis() -> None:
             """데이터 로딩 완료 대기 → 완료 시 _analysis_done() 호출."""
-            status_lbl.configure(text="  패턴 분석 중...  ", fg=YELLOW)
+            status_lbl.configure(text="  데이터 수신 확인 중...  ", fg=YELLOW)
             _check_data_ready()
 
         def _check_data_ready() -> None:
@@ -399,28 +422,15 @@ class StrategyPopupMixin:
             else:
                 prog_cv.after(100, _check_data_ready)
 
-        def _get_avail_days() -> int:
-            """로딩된 HistoricalBar 목록으로부터 실제 가용 일수 계산."""
-            bars = _bars_ref[0]
-            if not bars:
-                return 0
-            span_ms = bars[-1].close_time - bars[0].open_time
-            return max(1, int(span_ms / 86_400_000))
-
-        def _get_period_key(avail: int) -> str:
-            if avail >= 90: return "90일"
-            if avail >= 30: return "30일"
-            if avail >= 14: return "14일"
-            return "7일"
-
         def _analysis_done() -> None:
             if not _bars_ref[0]:
                 status_lbl.configure(text="  데이터 없음 — 다시 시도해 주세요  ", fg=NEGATIVE)
                 load_btn.configure(state="normal", cursor="hand2")
                 return
 
-            avail = _get_avail_days()
+            avail = _avail_days(_bars_ref[0])
             avail_days_ref[0] = avail
+            bt_days = _bt_days(avail)
 
             if avail >= 90:
                 period_lbl.configure(
@@ -430,19 +440,19 @@ class StrategyPopupMixin:
             elif avail >= 14:
                 period_lbl.configure(
                     text=f"  분석 기간  {avail}일 기준"
-                         f"  (상장 {avail}일차 심볼)", fg=YELLOW)
+                         f"  (상장 {avail}일차 심볼)  ·  백테스트 {bt_days}일", fg=YELLOW)
                 period_sub.configure(
-                    text="  ⚠️ 90일 미만 — 가용 데이터 전체 기간으로 분석",
+                    text=f"  ⚠️ 90일 미만 — 백테스트는 가용 데이터 중 최근 {bt_days}일",
                     fg=YELLOW)
             else:
                 period_lbl.configure(
-                    text=f"  분석 기간  {avail}일 기준  ⚠️ 데이터 부족",
+                    text=f"  분석 기간  {avail}일 기준  ⚠️ 데이터 부족  ·  백테스트 {bt_days}일",
                     fg=NEGATIVE)
                 period_sub.configure(
                     text="  ⚠️ 상장 14일 미만 — 분석 신뢰도 매우 낮음",
                     fg=NEGATIVE)
 
-            status_lbl.configure(text="  패턴 분석 완료  ✓  ", fg=POSITIVE)
+            status_lbl.configure(text="  데이터 로딩 완료  ✓  ", fg=POSITIVE)
             if hint_lbl_ref[0]:
                 hint_lbl_ref[0].pack_forget()
             _populate_tab1()
@@ -864,16 +874,18 @@ class StrategyPopupMixin:
                 from bottom_engine.engine_core.sl_calculator import SLCalculator as _SLC
                 _sl_used, _trail_used = _SLC.clamp(
                     params.stop_loss, params.trail_stop, params.leverage, mmr=params.mmr)
+                _av      = avail_days_ref[0]
+                _days_bt = _bt_days(_av)
                 try:
                     if _HAS_BACKTEST and BacktestRunner is not None:
                         from bottom_engine.backtest.param_deriver import derive_params
-                        period_key = _get_period_key(avail_days_ref[0])
+                        period_key = _period_key(_av)
                         result_obj = BacktestRunner.run(
                             sym, params, period_key,
                             entry_variant="M4",
                             exit_variant="CURRENT",
                         )
-                        res = _backtest_result_to_dict(result_obj)
+                        res = _backtest_result_to_dict(result_obj, _days_bt)
                         res["derived"] = derive_params(result_obj.trades)
                     else:
                         res = {}
@@ -882,6 +894,7 @@ class StrategyPopupMixin:
                 res["sl_used"]    = _sl_used    # [C-2] 실제 적용 SL 표시용
                 res["trail_used"] = _trail_used # [C-2] 실제 적용 Trail 표시용
                 res["mmr_used"]   = params.mmr  # [C-2] 실제 적용 MMR 표시용
+                res["bt_days"]    = _days_bt    # 실제 백테스트 일수 — '일 평균 진입' 분모
                 res["accum_unjudged"] = params.prohibition.short_accum  # OI 이력 없음 → 백테스트 세력 매집 미판정
                 win.after(0, lambda r=res: _backtest_done(r))
 
@@ -931,7 +944,7 @@ class StrategyPopupMixin:
             la_cnt   = res.get("long_align",  0)
             sa_cnt   = res.get("short_align", 0)
             next_est = res.get("next_est", "—")
-            days     = avail_days_ref[0]
+            days     = res.get("bt_days", 0)   # 실제 백테스트 일수 (기존: 가용 일수 — 44일 종목은 30일치를 44로 나눔)
             total_align = la_cnt + sa_cnt
             daily_avg   = round(total_align / max(1, days), 2)
 
